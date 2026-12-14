@@ -1,0 +1,9 @@
+name: hive
+brand: Hive
+tagline: Deploy apps on hive and publish pages on arizuko.
+env:
+  HIVE_TOKEN:
+    hint: Folder token for the hive MCP connector
+  HIVE_PUSH_TOKEN:
+    hint: Folder token for pushing images to hive
+install: sh install.sh

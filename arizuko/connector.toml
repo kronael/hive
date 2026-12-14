@@ -1,0 +1,8 @@
+[[connector]]
+name = "hive"
+transport = "mcp"
+url = "https://hive.example.com/mcp"
+secrets = ["HIVE_TOKEN"]
+
+[connector.headers]
+Authorization = "Bearer {secret:HIVE_TOKEN}"
