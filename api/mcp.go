@@ -20,7 +20,11 @@ type runArgs struct {
 
 type nameArgs struct {
 	Name string `json:"name"`
-	Tail *int   `json:"tail"`
+}
+
+type logsArgs struct {
+	nameArgs
+	Tail *int `json:"tail"`
 }
 
 type certArgs struct {
@@ -67,7 +71,7 @@ func (s *Server) mcpHandler() http.Handler {
 		name,
 		mcp.WithNumber("tail", mcp.Description("lines, 1 to 1000, default 100")),
 	), tool(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
-		var a nameArgs
+		var a logsArgs
 		if err := bind(req, &a); err != nil {
 			return nil, &refusal{http.StatusBadRequest, err.Error()}
 		}

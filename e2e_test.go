@@ -217,7 +217,6 @@ func basic(tok string) string {
 	return r.Header.Get("Authorization")
 }
 
-// do sends one request to the public site; hdr holds name and value pairs.
 func (b *box) do(method, path, auth, ctype, body string, hdr ...string) (int, string, error) {
 	url := path
 	if strings.HasPrefix(path, "/") {
@@ -245,7 +244,6 @@ func (b *box) do(method, path, auth, ctype, body string, hdr ...string) (int, st
 	return resp.StatusCode, string(out), err
 }
 
-// call fails the test unless the answer has the status want.
 func (b *box) call(t *testing.T, want int, method, path, auth, body string, hdr ...string) string {
 	t.Helper()
 	ctype := ""

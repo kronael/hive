@@ -30,7 +30,6 @@ func keygen(t *testing.T, dir string) string {
 	return key
 }
 
-// issue asks hive for a certificate for a fresh key; known holds the host key line it returned.
 func (b *box) issue(t *testing.T, tok string) sshID {
 	t.Helper()
 	dir := t.TempDir()
@@ -60,7 +59,6 @@ func (b *box) issue(t *testing.T, tok string) sshID {
 	return id
 }
 
-// cmd is the call of § SSH access path item 3; cert is empty for a plain key.
 func (id sshID) cmd(extra []string, remote ...string) *exec.Cmd {
 	args := []string{"-F", "none", "-i", id.key, "-o", "IdentitiesOnly=yes",
 		"-o", "UserKnownHostsFile=" + id.known, "-o", "GlobalKnownHostsFile=/dev/null",

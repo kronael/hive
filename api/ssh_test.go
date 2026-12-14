@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"net/http"
 	"testing"
 	"time"
 
@@ -130,5 +131,12 @@ func TestCertRefuses(t *testing.T) {
 		if _, err := signCert(ca, user.PublicKey(), c, now); err == nil {
 			t.Errorf("%s: signed", name)
 		}
+	}
+}
+
+func TestCertExpiredCaller(t *testing.T) {
+	_, err := signCert(newSigner(t), newSigner(t).PublicKey(), auth.Caller{Sub: "u", Owner: "acme", Expires: time.Now().Add(-time.Second)}, time.Now())
+	if f := failure(err); f.status != http.StatusUnauthorized {
+		t.Fatalf("status = %d", f.status)
 	}
 }

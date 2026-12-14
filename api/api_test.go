@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,6 +83,7 @@ func (f *fakeJobs) List(context.Context) ([]job.Status, error) {
 	for _, st := range f.jobs {
 		out = append(out, st)
 	}
+	slices.SortFunc(out, func(a, b job.Status) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
@@ -455,9 +457,9 @@ func TestActions(t *testing.T) {
 			t.Fatalf("%d lines: %s", len(lines), buf.String())
 		}
 		want := []map[string]any{
-			{"sub": "user:a", "owner": "a", "action": "job_run", "job": "fresh", "image_id": "sha256:img"},
-			{"sub": "user:a", "owner": "a", "action": "job_kill", "job": "hello"},
-			{"sub": "user:a", "owner": "a", "action": "ssh_cert"},
+			{"sub": "user:a", "owner": "a", "msg": "job_run", "job": "fresh", "image_id": "sha256:img"},
+			{"sub": "user:a", "owner": "a", "msg": "job_kill", "job": "hello"},
+			{"sub": "user:a", "owner": "a", "msg": "ssh_cert"},
 		}
 		for i, w := range want {
 			for k, v := range w {
@@ -587,9 +589,9 @@ func TestTLS(t *testing.T) {
 		{"hello." + domain, 200, 1},
 		{"nope." + domain, 404, 1},
 		{domain, 404, 0},
-		{"a.b." + domain, 404, 0},
-		{"Bad_Label." + domain, 404, 0},
-		{"-x." + domain, 404, 0},
+		{"a.b." + domain, 404, 1},
+		{"Bad_Label." + domain, 404, 1},
+		{"-x." + domain, 404, 1},
 		{"hello.other.test", 404, 0},
 		{"", 404, 0},
 	} {

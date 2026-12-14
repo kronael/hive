@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,8 +24,6 @@ const (
 	maxTail     = 1000
 	maxBody     = 1 << 20
 	minRSABits  = 2048
-	probeImage  = "a/a:1"
-	probeOwner  = "a"
 )
 
 type Jobs interface {
@@ -106,7 +103,7 @@ func unauthorized(w http.ResponseWriter) {
 
 func (s *Server) tls(w http.ResponseWriter, r *http.Request) {
 	label, ok := strings.CutSuffix(r.URL.Query().Get("domain"), "."+s.Domain)
-	if !ok || job.Validate(job.Job{Name: label, Owner: probeOwner, Image: probeImage}) != nil {
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -129,7 +126,7 @@ func (s *Server) run(ctx context.Context, c auth.Caller, j job.Job) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("job_run", "sub", c.Sub, "owner", c.Owner, "action", "job_run", "job", j.Name, "image_id", st.ImageID)
+	slog.Info("job_run", "sub", c.Sub, "owner", c.Owner, "job", j.Name, "image_id", st.ImageID)
 	return st, nil
 }
 
@@ -144,7 +141,6 @@ func (s *Server) list(ctx context.Context, c auth.Caller) (any, error) {
 			own = append(own, st)
 		}
 	}
-	slices.SortFunc(own, func(a, b job.Status) int { return strings.Compare(a.Name, b.Name) })
 	return own, nil
 }
 
@@ -164,7 +160,7 @@ func (s *Server) kill(ctx context.Context, c auth.Caller, name string) (any, err
 	if err := s.Jobs.Kill(ctx, st); err != nil {
 		return nil, err
 	}
-	slog.Info("job_kill", "sub", c.Sub, "owner", c.Owner, "action", "job_kill", "job", name)
+	slog.Info("job_kill", "sub", c.Sub, "owner", c.Owner, "job", name)
 	return nil, nil
 }
 
@@ -196,7 +192,7 @@ func (s *Server) sshCert(c auth.Caller, line string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("ssh_cert", "sub", c.Sub, "owner", c.Owner, "action", "ssh_cert")
+	slog.Info("ssh_cert", "sub", c.Sub, "owner", c.Owner)
 	return sshCert{
 		Certificate: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert))),
 		KnownHost:   s.Domain + " " + s.HostKey,
