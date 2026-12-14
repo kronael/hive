@@ -119,7 +119,7 @@ func (s *Server) run(ctx context.Context, c auth.Caller, j job.Job) (any, error)
 	if err := job.Validate(j); err != nil {
 		return nil, &refusal{http.StatusBadRequest, err.Error()}
 	}
-	if !auth.Owns(c.Owner, imageRepo(j.Image)) {
+	if !auth.OwnsRepo(c.Owner, imageRepo(j.Image)) {
 		return nil, &refusal{http.StatusForbidden, "image outside " + c.Owner}
 	}
 	st, err := s.Jobs.Run(ctx, j)

@@ -215,6 +215,11 @@ func Owns(owner, target string) bool {
 	return target == owner || strings.HasPrefix(target, owner+"/")
 }
 
+func OwnsRepo(owner, repo string) bool {
+	i := strings.LastIndex(repo, "/")
+	return owner != "" && i > 0 && repo[:i] == owner
+}
+
 var ownerPath = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
 
 func ValidOwner(s string) bool {

@@ -227,6 +227,27 @@ func TestOwns(t *testing.T) {
 	}
 }
 
+func TestOwnsRepo(t *testing.T) {
+	cases := []struct {
+		owner, repo string
+		want        bool
+	}{
+		{"a", "a/app", true},
+		{"a/b", "a/b/app", true},
+		{"a", "a/b/app", false},
+		{"a/b", "a/app", false},
+		{"a", "a", false},
+		{"a", "ab/app", false},
+		{"", "a", false},
+		{"", "/app", false},
+	}
+	for _, c := range cases {
+		if got := OwnsRepo(c.owner, c.repo); got != c.want {
+			t.Errorf("OwnsRepo(%q, %q) = %v", c.owner, c.repo, got)
+		}
+	}
+}
+
 func TestHasScope(t *testing.T) {
 	cases := []struct {
 		scope []string

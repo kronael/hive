@@ -66,7 +66,7 @@ func registryAllows(r *http.Request, owner string) bool {
 		}
 	}
 	for _, from := range u.Query()["from"] {
-		if !auth.Owns(owner, from) {
+		if !auth.OwnsRepo(owner, from) {
 			return false
 		}
 	}
@@ -74,5 +74,5 @@ func registryAllows(r *http.Request, owner string) bool {
 		return true
 	}
 	m := registryRoute.FindStringSubmatch(u.Path)
-	return m != nil && auth.ValidOwner(m[1]) && auth.Owns(owner, m[1])
+	return m != nil && auth.ValidOwner(m[1]) && auth.OwnsRepo(owner, m[1])
 }
