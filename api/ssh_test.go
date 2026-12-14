@@ -53,7 +53,7 @@ func TestCert(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cert.CertType != ssh.UserCert || cert.KeyId != "user:1" {
+			if cert.CertType != ssh.UserCert || cert.KeyId != "user:1 acme/team" {
 				t.Fatalf("type %d key id %q", cert.CertType, cert.KeyId)
 			}
 			if len(cert.ValidPrincipals) != 1 || cert.ValidPrincipals[0] != "hive" {
@@ -89,6 +89,21 @@ func TestCert(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("serials differ", func(t *testing.T) {
+		caller := auth.Caller{Sub: "s", Owner: "a", Expires: now.Add(time.Hour)}
+		first, err := signCert(ca, user.PublicKey(), caller, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := signCert(ca, user.PublicKey(), caller, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first.Serial == 0 || first.Serial == second.Serial {
+			t.Fatalf("serials %d and %d", first.Serial, second.Serial)
+		}
+	})
 
 	t.Run("ca", func(t *testing.T) {
 		cert, err := signCert(ca, user.PublicKey(), auth.Caller{Sub: "s", Owner: "a", Expires: now.Add(time.Hour)}, now)

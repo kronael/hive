@@ -447,12 +447,14 @@ func TestActions(t *testing.T) {
 		r.jobs.reset()
 		r.rest(t, r.tokens["a"], run("fresh", "a/app:1", nil))
 		r.rest(t, r.tokens["a"], kill("hello"))
-		r.rest(t, r.tokens["a"], sshCertAction(line))
+		_, certBody := r.rest(t, r.tokens["a"], sshCertAction(line))
 		r.rest(t, r.tokens["a"], list())
 		var lines []map[string]any
 		for _, l := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
 			var m map[string]any
-			if err := json.Unmarshal(l, &m); err != nil {
+			dec := json.NewDecoder(bytes.NewReader(l))
+			dec.UseNumber()
+			if err := dec.Decode(&m); err != nil {
 				t.Fatal(err)
 			}
 			lines = append(lines, m)
@@ -471,6 +473,24 @@ func TestActions(t *testing.T) {
 					t.Errorf("line %d %s = %v, want %v", i, k, lines[i][k], v)
 				}
 			}
+		}
+		var issued sshCert
+		if err := json.Unmarshal([]byte(certBody), &issued); err != nil {
+			t.Fatal(err)
+		}
+		parsed, _, _, _, err := ssh.ParseAuthorizedKey([]byte(issued.Certificate))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert := parsed.(*ssh.Certificate)
+		if cert.KeyId != "user:a a" {
+			t.Errorf("key id %q", cert.KeyId)
+		}
+		if got := fmt.Sprint(lines[2]["serial"]); got != strconv.FormatUint(cert.Serial, 10) || cert.Serial == 0 {
+			t.Errorf("logged serial %s, certificate %d", got, cert.Serial)
+		}
+		if got := lines[2]["fingerprint"]; got != ssh.FingerprintSHA256(cert.Key) {
+			t.Errorf("logged fingerprint %v, key %s", got, ssh.FingerprintSHA256(cert.Key))
 		}
 	})
 }

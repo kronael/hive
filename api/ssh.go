@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"net/http"
 	"time"
@@ -27,10 +28,15 @@ func signCert(ca ssh.Signer, pub ssh.PublicKey, c auth.Caller, now time.Time) (*
 	if c.Expires.Before(end) {
 		end = c.Expires
 	}
+	var serial [8]byte
+	if _, err := rand.Read(serial[:]); err != nil {
+		return nil, err
+	}
 	cert := &ssh.Certificate{
 		Key:             pub,
+		Serial:          binary.BigEndian.Uint64(serial[:]),
 		CertType:        ssh.UserCert,
-		KeyId:           c.Sub,
+		KeyId:           c.Sub + " " + c.Owner,
 		ValidPrincipals: []string{certPrincipal},
 		ValidAfter:      uint64(now.Unix()),
 		ValidBefore:     uint64(end.Unix()),

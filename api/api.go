@@ -192,7 +192,7 @@ func (s *Server) sshCert(c auth.Caller, line string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("ssh_cert", "sub", c.Sub, "owner", c.Owner)
+	slog.Info("ssh_cert", "sub", c.Sub, "owner", c.Owner, "serial", cert.Serial, "fingerprint", ssh.FingerprintSHA256(pub))
 	return sshCert{
 		Certificate: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert))),
 		KnownHost:   s.Domain + " " + s.HostKey,
