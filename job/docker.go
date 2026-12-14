@@ -32,6 +32,7 @@ const (
 	dataPath    = "/data"
 	memoryBytes = 512 << 20
 	pidsLimit   = 512
+	nanoCPUs    = 1e9
 	logDriver   = "syslog"
 	logFacility = "local3"
 	maxLogBytes = 1 << 20
@@ -106,7 +107,7 @@ func containerSpec(j Job, cfg Config) (*container.Config, *container.HostConfig)
 		CapDrop:       []string{"ALL"},
 		SecurityOpt:   []string{"no-new-privileges"},
 		RestartPolicy: container.RestartPolicy{Name: policy},
-		Resources:     container.Resources{Memory: memoryBytes, MemorySwap: memoryBytes, PidsLimit: &pids},
+		Resources:     container.Resources{Memory: memoryBytes, MemorySwap: memoryBytes, PidsLimit: &pids, NanoCPUs: nanoCPUs},
 		LogConfig: container.LogConfig{
 			Type:   logDriver,
 			Config: map[string]string{"syslog-facility": logFacility, "tag": name},

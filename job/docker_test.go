@@ -98,6 +98,9 @@ func TestContainerSpec(t *testing.T) {
 	if h.Memory != 512<<20 || h.MemorySwap != 512<<20 {
 		t.Errorf("memory %d swap %d", h.Memory, h.MemorySwap)
 	}
+	if h.NanoCPUs != 1e9 {
+		t.Errorf("nano cpus = %d", h.NanoCPUs)
+	}
 	if h.PidsLimit == nil || *h.PidsLimit != 512 {
 		t.Errorf("pids = %v", h.PidsLimit)
 	}
