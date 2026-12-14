@@ -20,8 +20,6 @@ and installs a `DOCKER-USER` drop rule for forwarded traffic at startup.
 
 ## Package flow and repository map
 
-The figures describe the first slice. The map marks its planned paths.
-
 ```
 main ──► api ──┬──► auth ──► authd key set
                └──► job  ──► dockerd ──► loopback registry
@@ -29,21 +27,23 @@ main ──► api ──┬──► auth ──► authd key set
 
 | Path | Owns |
 |---|---|
-| `main.go` (planned) | Socket daemon and `hive enter` entry point. Sets the job network, registry address and runtime. |
+| `main.go` | Socket daemon and `hive enter` entry point. Sets the job network, registry address and runtime. |
 | `auth/auth.go`, `auth/authtest/` | Verifier, scope matching, folder rules and a test token issuer. |
 | `job/job.go`, `job/docker.go` | `Job`, `Status`, validation, docker storage and container presets. |
-| `api/api.go`, `api/mcp.go` (planned) | Shared actions and the REST and MCP mounts. |
+| `api/api.go`, `api/mcp.go` | Shared actions and the REST and MCP mounts. |
 | `api/registry.go`, `api/ssh.go`, `api/enter.go` | Registry verdict, certificate signing and access checks for `docker exec`. |
 | `box/` | The three systemd units, Caddyfile and sshd drop-in. The presets share the binary's network and registry constants, so minsrv copies them from the hive checkout. |
-| `go.mod`, `Makefile`, lint and hook config | Module `github.com/kronael/hive`, Go 1.27 with toolchain `go1.27.3`, build, lint, test and e2e gates. |
+| `go.mod`, `Makefile`, `.golangci.yml`, `.pre-commit-config.yaml` | Module `github.com/kronael/hive`, Go 1.27 with toolchain `go1.27.5`, and the build, lint, test and e2e gates. |
 | `e2e/host/`, `e2e/host.yml` | Disposable systemd host. |
-| `e2e/box.yml`, `e2e_test.go`, `e2e_ssh_test.go` (planned) | Installed-box checks `TestBox`, `TestSSH`, `TestLogs` and `TestBudget`. |
+| `e2e/box.yml`, `e2e_test.go`, `e2e_ssh_test.go` | Installed-box checks `TestBox`, `TestSSH`, `TestLogs` and `TestBudget`. |
 | `arizuko/` | Package manifest, installer, connector, operator guide and `ship` skill for webs, hubs and apps. The installer pins `crane` v0.22.1. The package and API live in the same repository. |
-| minsrv `ansible/roles/{common,hive}/`, `ansible/tests/` | Registers gVisor and enables sshd drop-ins in `common`. Installs the box in `hive`. Tests render the role templates. |
-| arizuko `cmd/arizuko/{token,send}.go`, `auth/jwks.go` | Proposed `--aud` minting option and rejection of audience-bound tokens by arizuko's Go verifiers. |
+
+minsrv's `common` role registers gVisor and enables sshd drop-ins. Its `hive`
+role installs the box.
 
 The `docker/docker` v27.5.1 client negotiates the API version with dockerd
-(`job/docker.go:51`). The verifier uses go-jose and go-oidc.
+(`job/docker.go:51`). The verifier uses go-jose and fetches the key set on a
+key miss, at most once per 10 seconds.
 
 ## docker stores jobs and name claims
 
@@ -69,8 +69,8 @@ all capabilities dropped and `no-new-privileges`. hive checks overlay and
 limit support at startup. `restart: true` selects `unless-stopped` and false selects `no`.
 Its caller sets the deadline, polls for exit and removes the job when done.
 
-The planned `TestBudget` caps hive at 20 MB `VmRSS` and 50 ms CPU over 60 idle
-seconds. It caps main-process `VmRSS` for hive, Caddy and registry at 130 MB total
+`TestBudget` caps hive at 20 MiB `VmRSS` and 50 ms CPU over 60 idle
+seconds. It caps main-process `VmRSS` for hive, Caddy and registry at 130 MiB total
 and cached-image startup at 1.0 s p50. In the 2026-12-13 planning VM, the drop in
 `MemAvailable` from `/proc/meminfo` over batches of ten idle whoami jobs was about 20 MB per job.
 
@@ -120,7 +120,7 @@ authd GET /v1/keys ─► hive verifier ◄── Bearer (REST or MCP), Basic (r
                                           └─► images:write ─► owner paths
 ```
 
-hive requires ES256, `iss=authd`, `aud=D` and `iat`. It checks `nbf` and `exp`
+hive requires ES256, a `kid`, `iss=authd`, `aud=D`, `iat`, `nbf` and `exp`. It checks `nbf` and `exp`
 with 30 seconds of skew. It accepts `user`, `service` and `downscoped` tokens.
 A downscoped token needs `parent_jti`. proxyd routes the key request to authd.
 

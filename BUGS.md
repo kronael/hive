@@ -32,8 +32,8 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   **Options:** (a) require registry-compatible folders, (b) map folder names
   to repository paths. **Default if nothing is decided:** (a).
 - **AUTH-TOKEN-REVOCATION** (HIGH, ops) — hive uses cached keys to verify
-  tokens (`auth/auth.go:66,77`, go-oidc `oidc/jwks.go:152-166`). The arizuko CLI
-  uses the supplied `--ttl` (`cmd/arizuko/token.go:127,141,170-173`). The package chooses 30 days
+  tokens (`auth/auth.go:66-81`). The arizuko CLI uses the supplied `--ttl`
+  (`cmd/arizuko/token.go:127,141,170-173`). The package chooses 30 days
   (`arizuko/README.md:23-26`). authd caps its own mints at one hour
   (`authd/main.go:24`, `authd/server.go:161-174`). Owner decision. no test — ops.
   **Options:** (a) wait for the token to expire, (b) rotate the authd key
