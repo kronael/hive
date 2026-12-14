@@ -93,7 +93,11 @@ func run(ctx context.Context, cfg config, jobs api.Jobs) error {
 		return err
 	}
 	defer os.Remove(cfg.Socket) //nolint:errcheck // shutdown; a leftover socket is replaced at the next start
-	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:  30 * time.Second,
+		WriteTimeout: 60 * time.Second,
+		IdleTimeout:  2 * time.Minute,
+	}
 	done := make(chan error, 1)
 	go func() { done <- httpSrv.Serve(ln) }()
 	select {

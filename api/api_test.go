@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"io"
@@ -485,6 +486,90 @@ func TestFaces(t *testing.T) {
 	want := job.Job{Name: "same", Owner: "a/b", Image: "a/b/app:2", Cmd: []string{"sh", "-c", "x"}, Env: map[string]string{"K": "v"}, Restart: true}
 	if !reflect.DeepEqual(seen[0], want) {
 		t.Errorf("job %+v, want %+v", seen[0], want)
+	}
+}
+
+func TestFacesRefuse(t *testing.T) {
+	r := newRig(t)
+	a := r.tokens["a"]
+	user := newSigner(t)
+	ca := newSigner(t)
+	cert, err := signCert(ca, user.PublicKey(), auth.Caller{Sub: "s", Owner: "a", Expires: time.Now().Add(time.Hour)}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	certLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert)))
+	rsaLine := func(bits int) string {
+		k, err := rsa.GenerateKey(rand.Reader, bits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := ssh.NewPublicKey(&k.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+	}
+	for name, key := range map[string]string{"certificate": certLine, "rsa 1024": rsaLine(1024)} {
+		for face, call := range map[string]func(*testing.T, string, action) (int, string){"rest": r.rest, "mcp": r.mcp} {
+			if status, body := call(t, a, sshCertAction(key)); status != 400 {
+				t.Errorf("%s %s: %d %s", face, name, status, body)
+			}
+		}
+	}
+	if status, body := r.rest(t, a, sshCertAction(rsaLine(2048))); status != 200 {
+		t.Errorf("rsa 2048: %d %s", status, body)
+	}
+
+	for face, call := range map[string]func(*testing.T, string, action) (int, string){"rest": r.rest, "mcp": r.mcp} {
+		for _, extra := range []map[string]any{{"owner": "b"}, {"bogus": 1}} {
+			if status, body := call(t, a, run("x", "a/app:1", extra)); status != 400 {
+				t.Errorf("%s %v: %d %s", face, extra, status, body)
+			}
+		}
+	}
+
+	if status, body := r.rest(t, a, put("x", `{"image":"a/app:1"} {"image":"a/other:1"}`)); status != 400 || !strings.Contains(body, "trailing") {
+		t.Errorf("trailing data: %d %s", status, body)
+	}
+	if status, body := r.rest(t, a, put("x", "{\"image\":\"a/app:1\"}\n")); status != 200 {
+		t.Errorf("trailing newline: %d %s", status, body)
+	}
+
+	for _, m := range []string{"GET", "DELETE", "PUT"} {
+		status, body := r.rest(t, a, action{method: m, path: "/mcp"})
+		if status != 405 || !strings.HasPrefix(body, `{"error":`) {
+			t.Errorf("%s /mcp: %d %s", m, status, body)
+		}
+	}
+	big := strings.Repeat("x", maxBody+1)
+	if status, _ := r.rest(t, a, action{method: "POST", path: "/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"` + big + `"}`}); status == 200 {
+		t.Errorf("oversize /mcp body accepted")
+	}
+
+	req, err := http.NewRequest("GET", r.url+"/v1/jobs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "bEaReR "+a)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Errorf("lower-case scheme: %d", resp.StatusCode)
+	}
+	for _, header := range []string{"", "Basic " + a, "Bearer"} {
+		req.Header.Set("Authorization", header)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != 401 || resp.Header.Get("WWW-Authenticate") != "Bearer" {
+			t.Errorf("%q: %d %q", header, resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+		}
 	}
 }
 

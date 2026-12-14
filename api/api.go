@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -22,6 +24,7 @@ const (
 	defaultTail = 100
 	maxTail     = 1000
 	maxBody     = 1 << 20
+	minRSABits  = 2048
 	probeImage  = "a/a:1"
 	probeOwner  = "a"
 )
@@ -75,9 +78,9 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) gate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok {
-			writeError(w, http.StatusUnauthorized, auth.ErrInvalid.Error())
+		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !strings.EqualFold(scheme, "Bearer") {
+			unauthorized(w)
 			return
 		}
 		caller, err := s.Verify.Verify(r.Context(), token)
@@ -86,7 +89,7 @@ func (s *Server) gate(next http.Handler) http.Handler {
 			writeError(w, http.StatusForbidden, err.Error())
 			return
 		case err != nil:
-			writeError(w, http.StatusUnauthorized, auth.ErrInvalid.Error())
+			unauthorized(w)
 			return
 		case !auth.HasScope(caller.Scope, "jobs", "write"):
 			writeError(w, http.StatusForbidden, "missing scope jobs:write")
@@ -94,6 +97,11 @@ func (s *Server) gate(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, caller)))
 	})
+}
+
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	writeError(w, http.StatusUnauthorized, auth.ErrInvalid.Error())
 }
 
 func (s *Server) tls(w http.ResponseWriter, r *http.Request) {
@@ -176,6 +184,14 @@ func (s *Server) sshCert(c auth.Caller, line string) (any, error) {
 	if err != nil {
 		return nil, &refusal{http.StatusBadRequest, "invalid public_key"}
 	}
+	if _, isCert := pub.(*ssh.Certificate); isCert {
+		return nil, &refusal{http.StatusBadRequest, "public_key must not be a certificate"}
+	}
+	if ck, ok := pub.(ssh.CryptoPublicKey); ok {
+		if k, ok := ck.CryptoPublicKey().(*rsa.PublicKey); ok && k.N.BitLen() < minRSABits {
+			return nil, &refusal{http.StatusBadRequest, "RSA public_key under " + strconv.Itoa(minRSABits) + " bits"}
+		}
+	}
 	cert, err := signCert(s.SSHCA, pub, c, time.Now())
 	if err != nil {
 		return nil, err
@@ -248,6 +264,9 @@ func decode(w http.ResponseWriter, r *http.Request, v any) error {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return &refusal{http.StatusBadRequest, "invalid body: " + err.Error()}
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return &refusal{http.StatusBadRequest, "invalid body: trailing data"}
 	}
 	return nil
 }

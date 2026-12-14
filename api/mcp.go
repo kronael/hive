@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -38,7 +39,7 @@ func (s *Server) mcpHandler() http.Handler {
 		mcp.WithBoolean("restart", mcp.Description("restart the job when it exits")),
 	), tool(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var a runArgs
-		if err := req.BindArguments(&a); err != nil {
+		if err := bind(req, &a); err != nil {
 			return nil, &refusal{http.StatusBadRequest, err.Error()}
 		}
 		a.Job.Name = a.Name
@@ -55,7 +56,7 @@ func (s *Server) mcpHandler() http.Handler {
 		name,
 	), tool(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var a nameArgs
-		if err := req.BindArguments(&a); err != nil {
+		if err := bind(req, &a); err != nil {
 			return nil, &refusal{http.StatusBadRequest, err.Error()}
 		}
 		return s.kill(ctx, caller(ctx), a.Name)
@@ -67,7 +68,7 @@ func (s *Server) mcpHandler() http.Handler {
 		mcp.WithNumber("tail", mcp.Description("lines, 1 to 1000, default 100")),
 	), tool(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var a nameArgs
-		if err := req.BindArguments(&a); err != nil {
+		if err := bind(req, &a); err != nil {
 			return nil, &refusal{http.StatusBadRequest, err.Error()}
 		}
 		tail := defaultTail
@@ -81,17 +82,37 @@ func (s *Server) mcpHandler() http.Handler {
 		mcp.WithString("public_key", mcp.Required(), mcp.Description("one authorized_keys line")),
 	), tool(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var a certArgs
-		if err := req.BindArguments(&a); err != nil {
+		if err := bind(req, &a); err != nil {
 			return nil, &refusal{http.StatusBadRequest, err.Error()}
 		}
 		return s.sshCert(caller(ctx), a.PublicKey)
 	}))
-	return server.NewStreamableHTTPServer(m,
+	h := server.NewStreamableHTTPServer(m,
 		server.WithStateLess(true),
+		server.WithDisableStreaming(true),
 		server.WithHTTPContextFunc(func(ctx context.Context, r *http.Request) context.Context {
 			return context.WithValue(ctx, callerKey{}, caller(r.Context()))
 		}),
 	)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeError(w, http.StatusMethodNotAllowed, "POST only")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		h.ServeHTTP(w, r)
+	})
+}
+
+func bind(req mcp.CallToolRequest, v any) error {
+	raw, err := json.Marshal(req.GetRawArguments())
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
 }
 
 func tool(act func(context.Context, mcp.CallToolRequest) (any, error)) server.ToolHandlerFunc {
