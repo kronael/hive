@@ -126,7 +126,7 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 	}
 	cfg, host := containerSpec(j, d.cfg)
 	if err := d.pull(ctx, cfg.Image); err != nil {
-		return Status{}, err
+		return Status{}, fmt.Errorf("%w: %w", ErrPull, err)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -155,10 +155,10 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 	}
 	created, err := d.cli.ContainerCreate(ctx, cfg, host, nil, nil, prefix+j.Name)
 	if err != nil {
-		return Status{}, err
+		return Status{}, fmt.Errorf("%w: %w", ErrStart, err)
 	}
 	if err := d.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
-		return Status{}, err
+		return Status{}, fmt.Errorf("%w: %w", ErrStart, err)
 	}
 	return d.get(ctx, created.ID)
 }
