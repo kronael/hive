@@ -12,14 +12,15 @@ Restart=always
 ExecStartPre=-/bin/bash -c '/usr/bin/docker rm -f hivebox-registry >/dev/null 2>&1'
 ExecStartPre=/bin/sh -c 'iptables -C DOCKER-USER ! -i hivebox -o hivebox -p tcp --dport 5000 -j DROP 2>/dev/null || iptables -I DOCKER-USER ! -i hivebox -o hivebox -p tcp --dport 5000 -j DROP'
 ExecStop=/bin/bash -c '/usr/bin/docker rm -f hivebox-registry >/dev/null 2>&1'
-ExecStart=/usr/bin/docker run -i --rm --name hivebox-registry \
+ExecStart=/usr/bin/docker run -i --rm --name hivebox-registry --label hive.box=1 \
     --network hivebox \
+    --env-file /etc/hive/registry.env \
     -e REGISTRY_LOG_LEVEL=info \
     -e REGISTRY_HTTP_DEBUG_ADDR= \
     -e REGISTRY_STORAGE_DELETE_ENABLED=false \
     -p 127.0.0.1:5000:5000 \
     -v /srv/data/hive/registry:/var/lib/registry \
-    registry:3
+    registry:3.1.4
 
 SyslogIdentifier=hivebox-registry
 SyslogFacility=local3
