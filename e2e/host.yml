@@ -23,14 +23,9 @@
         mode: "0644"
       vars:
         allowed_users: [hive]
+      notify: Restart sshd
 
-    - name: Map the test names to loopback
-      ansible.builtin.lineinfile:
-        path: /etc/hosts
-        regexp: ' hive\.test'
-        unsafe_writes: true
-        line: 127.0.0.1 hive.test hello.hive.test hello2.hive.test
-
+  handlers:
     - name: Restart sshd
       ansible.builtin.systemd:
         name: ssh

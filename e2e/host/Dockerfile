@@ -4,5 +4,6 @@ RUN apt-get update \
     systemd docker.io docker-cli openssh-server openssh-client ansible-core \
     iptables ca-certificates curl jq socat \
  && apt-get clean
+RUN systemctl mask getty@.service getty.target console-getty.service systemd-modules-load.service
 STOPSIGNAL SIGRTMIN+3
 CMD ["/lib/systemd/systemd"]

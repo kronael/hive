@@ -15,25 +15,33 @@ test:
 	go test ./... -count=1 -short -race
 
 DOCKER ?= docker
-MINSRV ?=
+MINSRV ?= ../minsrv
 
 e2e-host:
 	$(DOCKER) build -t hive-e2e-host e2e/host
-	@$(DOCKER) container inspect hive-e2e-host >/dev/null 2>&1 || \
-	  $(DOCKER) run -d --name hive-e2e-host --privileged --cgroupns=private \
+	@want="$(CURDIR) $(abspath $(MINSRV)) $$($(DOCKER) image inspect -f '{{.Id}}' hive-e2e-host)"; \
+	have=$$($(DOCKER) container inspect -f '{{index .Config.Labels "hive.e2e"}}' hive-e2e-host 2>/dev/null); \
+	if [ "$$have" != "$$want" ]; then \
+	  $(DOCKER) rm -f -v hive-e2e-host && \
+	  $(DOCKER) run -d --name hive-e2e-host --label "hive.e2e=$$want" \
+	    --privileged --cgroupns=private --stop-timeout 120 \
+	    --sysctl net.ipv4.ip_forward=0 \
+	    --add-host hive.test:127.0.0.1 --add-host hello.hive.test:127.0.0.1 \
+	    --add-host hello2.hive.test:127.0.0.1 \
 	    --tmpfs /run --tmpfs /run/lock -v hive-e2e-docker:/var/lib/docker \
-	    -v $(CURDIR):/src/hive:ro -v $(MINSRV):/src/minsrv:ro hive-e2e-host
-	@for i in $$(seq 60); do \
-	  s=$$($(DOCKER) exec hive-e2e-host systemctl is-system-running 2>/dev/null); \
-	  case "$$s" in running|degraded) exit 0;; esac; sleep 1; done; \
-	  echo "systemd did not come up"; exit 1
+	    -v $(CURDIR):/src/hive:ro -v $(abspath $(MINSRV)):/src/minsrv:ro hive-e2e-host; \
+	fi
+	@for i in $$(seq 90); do \
+	  [ "$$($(DOCKER) exec hive-e2e-host systemctl is-system-running 2>/dev/null)" = running ] && exit 0; \
+	  sleep 1; done; \
+	  echo "systemd did not reach running"; exit 1
 	$(DOCKER) exec -e ANSIBLE_ROLES_PATH=/src/minsrv/ansible/roles hive-e2e-host \
 	  ansible-playbook -c local -i localhost, /src/hive/e2e/host.yml
 
 clean:
 	rm -f dist/*
-	-rmdir dist
-	-$(DOCKER) rm -f -v hive-e2e-host
-	-$(DOCKER) volume rm hive-e2e-docker
+	rmdir --ignore-fail-on-non-empty dist 2>/dev/null || true
+	$(DOCKER) rm -f -v hive-e2e-host
+	$(DOCKER) volume rm -f hive-e2e-docker
 
 .PHONY: build lint test clean e2e-host
