@@ -2,6 +2,7 @@ package job
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -120,6 +121,8 @@ func TestContainerSpec(t *testing.T) {
 const (
 	testNet    = "hivetest-net"
 	testPrefix = "hivetest-"
+	testOwner  = "hivetest-acme"
+	testOther  = "hivetest-other"
 )
 
 var (
@@ -134,7 +137,11 @@ func TestDocker(t *testing.T) {
 	ctx := t.Context()
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithVersion("1.41"))
 	must(t, err)
-	t.Cleanup(func() { cleanup(cli) })
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	addr := l.Addr().String()
+	must(t, l.Close())
+	t.Cleanup(func() { cleanup(cli, addr) })
 
 	_, err = cli.NetworkCreate(ctx, testNet, network.CreateOptions{})
 	must(t, err)
@@ -142,10 +149,6 @@ func TestDocker(t *testing.T) {
 		pullOK(t, cli, ref, image.PullOptions{})
 	}
 
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	must(t, err)
-	addr := l.Addr().String()
-	must(t, l.Close())
 	_, port, _ := net.SplitHostPort(addr)
 	reg, err := cli.ContainerCreate(ctx, &container.Config{Image: "registry:3"}, &container.HostConfig{
 		PortBindings: nat.PortMap{"5000/tcp": {{HostIP: "127.0.0.1", HostPort: port}}},
@@ -161,25 +164,29 @@ func TestDocker(t *testing.T) {
 		must(t, jsonmessage.DisplayJSONMessagesStream(pushed, io.Discard, 0, false, nil))
 		pushed.Close()
 	}
+	layerHex := pushUnique(t, cli, addr, "acme/broken:1")
 
 	d, err := NewDocker(ctx, Config{Network: testNet, Registry: addr, Runtime: "runsc"})
 	must(t, err)
-	web := Job{Name: "web", Owner: "acme", Image: "acme/busybox:1", Cmd: longCmd, Restart: true}
-	once := Job{Name: "once", Owner: "acme", Image: "acme/busybox:1", Cmd: transientCmd}
+	if none, err := d.List(ctx); err != nil || none == nil || len(none) != 0 {
+		t.Fatalf("List on an empty host = %v, %v, want a non-nil empty slice", none, err)
+	}
+	web := Job{Name: testPrefix + "web", Owner: testOwner, Image: "acme/busybox:1", Cmd: longCmd, Restart: true}
+	once := Job{Name: testPrefix + "once", Owner: testOwner, Image: "acme/busybox:1", Cmd: transientCmd}
 
 	t.Run("long running", func(t *testing.T) {
 		st, err := d.Run(ctx, web)
 		must(t, err)
-		if st.Name != "web" || st.Owner != "acme" || st.Image != "acme/busybox:1" || !st.Restart ||
+		if st.Name != testPrefix+"web" || st.Owner != testOwner || st.Image != "acme/busybox:1" || !st.Restart ||
 			!strings.HasPrefix(st.ImageID, "sha256:") || st.ID == "" {
 			t.Fatalf("status = %+v", st)
 		}
 		c, err := cli.ContainerInspect(ctx, st.ID)
 		must(t, err)
-		if c.Name != "/hive-web" {
+		if c.Name != "/"+prefix+testPrefix+"web" {
 			t.Errorf("container name = %q", c.Name)
 		}
-		got, err := d.Get(ctx, "web")
+		got, err := d.Get(ctx, testPrefix+"web")
 		must(t, err)
 		if got.ID != st.ID {
 			t.Errorf("Get id = %s, Run id = %s", got.ID, st.ID)
@@ -208,7 +215,7 @@ func TestDocker(t *testing.T) {
 		}
 		var got Status
 		waitFor(t, "exited", func() bool {
-			got, err = d.Get(ctx, "once")
+			got, err = d.Get(ctx, testPrefix+"once")
 			return err == nil && got.State == "exited"
 		})
 		if got.ExitCode != 3 {
@@ -221,16 +228,19 @@ func TestDocker(t *testing.T) {
 		}
 		all, err := d.List(ctx)
 		must(t, err)
+		if !slices.IsSortedFunc(all, func(a, b Status) int { return strings.Compare(a.Name, b.Name) }) {
+			t.Errorf("list is not sorted: %+v", all)
+		}
 		names := map[string]bool{}
 		for _, s := range all {
 			names[s.Name] = true
 		}
-		if !names["web"] || !names["once"] || len(names) != 2 {
+		if !names[testPrefix+"web"] || !names[testPrefix+"once"] || len(names) != 2 {
 			t.Errorf("list = %v", names)
 		}
 	})
 
-	keep := Job{Name: "keep", Owner: "acme", Image: "acme/busybox:1", Restart: true,
+	keep := Job{Name: testPrefix + "keep", Owner: testOwner, Image: "acme/busybox:1", Restart: true,
 		Cmd: []string{"sh", "-c", "echo one >/data/f; sleep 600"}}
 	var keepID string
 
@@ -261,7 +271,7 @@ func TestDocker(t *testing.T) {
 		if _, err := d.Logs(ctx, first.ID, 0); err == nil {
 			t.Error("Logs of the replaced container succeeded")
 		}
-		if _, err := cli.VolumeInspect(ctx, "hive-keep"); err != nil {
+		if _, err := cli.VolumeInspect(ctx, prefix+testPrefix+"keep"); err != nil {
 			t.Errorf("successor's volume: %v", err)
 		}
 		out, err := execOut(cli, second.ID, "cat", "/data/f")
@@ -277,7 +287,7 @@ func TestDocker(t *testing.T) {
 		if err == nil {
 			t.Error("Run with the registry down succeeded")
 		}
-		got, gerr := d.Get(ctx, "keep")
+		got, gerr := d.Get(ctx, testPrefix+"keep")
 		must(t, gerr)
 		if got.ID != keepID || got.State != "running" {
 			t.Errorf("job after failed pull: %+v, want id %s running", got, keepID)
@@ -286,72 +296,116 @@ func TestDocker(t *testing.T) {
 		waitRegistry(t, addr)
 	})
 
+	t.Run("pull error in the stream keeps the job", func(t *testing.T) {
+		_, err := execOut(cli, reg.ID, "rm", "-f", "/var/lib/registry/docker/registry/v2/blobs/sha256/"+layerHex[:2]+"/"+layerHex+"/data")
+		must(t, err)
+		rc, err := cli.ImagePull(ctx, addr+"/acme/broken:1", image.PullOptions{})
+		must(t, err)
+		err = jsonmessage.DisplayJSONMessagesStream(rc, io.Discard, 0, false, nil)
+		rc.Close()
+		if err == nil {
+			t.Fatal("the pull stream carries no error")
+		}
+		broken := keep
+		broken.Image = "acme/broken:1"
+		if _, err := d.Run(ctx, broken); err == nil {
+			t.Error("Run with a pull that fails in the stream succeeded")
+		}
+		got, gerr := d.Get(ctx, testPrefix+"keep")
+		must(t, gerr)
+		if got.ID != keepID || got.State != "running" || got.Image != "acme/busybox:1" {
+			t.Errorf("job after stream pull error: %+v, want id %s running acme/busybox:1", got, keepID)
+		}
+	})
+
 	t.Run("other owner is held", func(t *testing.T) {
 		other := keep
-		other.Owner = "other"
+		other.Owner = testOther
 		if _, err := d.Run(ctx, other); !errors.Is(err, ErrHeld) {
 			t.Fatalf("Run = %v, want ErrHeld", err)
 		}
-		got, err := d.Get(ctx, "keep")
+		got, err := d.Get(ctx, testPrefix+"keep")
 		must(t, err)
-		if got.ID != keepID || got.Owner != "acme" {
+		if got.ID != keepID || got.Owner != testOwner {
 			t.Errorf("job after refused run: %+v", got)
 		}
 	})
 
 	t.Run("unlabeled volume is held", func(t *testing.T) {
-		_, err := cli.VolumeCreate(ctx, volume.CreateOptions{Name: "hive-bare"})
+		_, err := cli.VolumeCreate(ctx, volume.CreateOptions{Name: prefix + testPrefix + "bare"})
 		must(t, err)
-		_, err = d.Run(ctx, Job{Name: "bare", Owner: "acme", Image: "acme/busybox:1"})
+		_, err = d.Run(ctx, Job{Name: testPrefix + "bare", Owner: testOwner, Image: "acme/busybox:1"})
 		if !errors.Is(err, ErrHeld) {
 			t.Fatalf("Run = %v, want ErrHeld", err)
 		}
-		v, err := cli.VolumeInspect(ctx, "hive-bare")
+		v, err := cli.VolumeInspect(ctx, prefix+testPrefix+"bare")
 		must(t, err)
 		if len(v.Labels) != 0 {
 			t.Errorf("volume labels = %v", v.Labels)
 		}
-		if _, err := d.Get(ctx, "bare"); !errors.Is(err, ErrNotFound) {
+		if _, err := d.Get(ctx, testPrefix+"bare"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("Get = %v, want ErrNotFound", err)
 		}
 	})
 
 	t.Run("unlabeled container is not a job", func(t *testing.T) {
-		stray, err := cli.ContainerCreate(ctx, &container.Config{Image: "busybox:1", Cmd: []string{"sleep", "600"}}, nil, nil, nil, "hive-stray")
+		stray, err := cli.ContainerCreate(ctx, &container.Config{Image: "busybox:1", Cmd: []string{"sleep", "600"}}, nil, nil, nil, prefix+testPrefix+"stray")
 		must(t, err)
 		must(t, cli.ContainerStart(ctx, stray.ID, container.StartOptions{}))
-		if _, err := d.Get(ctx, "stray"); !errors.Is(err, ErrNotFound) {
+		if _, err := d.Get(ctx, testPrefix+"stray"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("Get = %v, want ErrNotFound", err)
 		}
-		if _, err := d.Run(ctx, Job{Name: "stray", Owner: "acme", Image: "acme/busybox:1"}); err == nil {
+		if _, err := d.Run(ctx, Job{Name: testPrefix + "stray", Owner: testOwner, Image: "acme/busybox:1"}); err == nil {
 			t.Error("Run over an unlabeled container succeeded")
 		}
-		c, err := cli.ContainerInspect(ctx, "hive-stray")
+		c, err := cli.ContainerInspect(ctx, prefix+testPrefix+"stray")
 		must(t, err)
 		if c.ID != stray.ID || !c.State.Running {
 			t.Errorf("stray container changed: %s running %v", c.ID, c.State.Running)
 		}
-		if _, err := cli.VolumeInspect(ctx, "hive-stray"); err == nil {
+		if _, err := cli.VolumeInspect(ctx, prefix+testPrefix+"stray"); err == nil {
 			t.Error("Run left a volume for the unlabeled container")
 		}
 		all, err := d.List(ctx)
 		must(t, err)
 		for _, s := range all {
-			if s.Name == "stray" {
+			if s.Name == testPrefix+"stray" {
 				t.Error("List holds the unlabeled container")
 			}
+		}
+	})
+
+	t.Run("kill refuses a volume of another owner", func(t *testing.T) {
+		name := testName("mismatch")
+		_, err := cli.VolumeCreate(ctx, volume.CreateOptions{Name: name, Labels: map[string]string{labelOwner: testOther}})
+		must(t, err)
+		c, err := cli.ContainerCreate(ctx, &container.Config{
+			Image: "busybox:1", Cmd: []string{"sleep", "600"},
+			Labels: map[string]string{labelJob: testPrefix + "mismatch", labelOwner: testOwner},
+		}, nil, nil, nil, name)
+		must(t, err)
+		st, err := d.Get(ctx, testPrefix+"mismatch")
+		must(t, err)
+		if err := d.Kill(ctx, st); !errors.Is(err, ErrHeld) {
+			t.Errorf("Kill = %v, want ErrHeld", err)
+		}
+		if _, err := cli.ContainerInspect(ctx, c.ID); err != nil {
+			t.Errorf("container after refused Kill: %v", err)
+		}
+		if _, err := cli.VolumeInspect(ctx, name); err != nil {
+			t.Errorf("volume after refused Kill: %v", err)
 		}
 	})
 
 	t.Run("kill releases the name", func(t *testing.T) {
 		must(t, cli.ContainerRemove(ctx, keepID, container.RemoveOptions{Force: true}))
 		other := keep
-		other.Owner = "other"
+		other.Owner = testOther
 		other.Cmd = []string{"sh", "-c", "ls -A /data; echo done; sleep 600"}
 		if _, err := d.Run(ctx, other); !errors.Is(err, ErrHeld) {
 			t.Fatalf("Run on a volume without a container = %v, want ErrHeld", err)
 		}
-		if _, err := d.Get(ctx, "keep"); !errors.Is(err, ErrNotFound) {
+		if _, err := d.Get(ctx, testPrefix+"keep"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("Get = %v, want ErrNotFound", err)
 		}
 		st, err := d.Run(ctx, keep)
@@ -360,7 +414,7 @@ func TestDocker(t *testing.T) {
 		if _, err := cli.ContainerInspect(ctx, st.ID); !client.IsErrNotFound(err) {
 			t.Errorf("container after Kill: %v", err)
 		}
-		if _, err := cli.VolumeInspect(ctx, "hive-keep"); !client.IsErrNotFound(err) {
+		if _, err := cli.VolumeInspect(ctx, prefix+testPrefix+"keep"); !client.IsErrNotFound(err) {
 			t.Errorf("volume after Kill: %v", err)
 		}
 		got, err := d.Run(ctx, other)
@@ -372,7 +426,7 @@ func TestDocker(t *testing.T) {
 	})
 
 	t.Run("anonymous volumes go with the container", func(t *testing.T) {
-		vol := Job{Name: "vol", Owner: "acme", Image: "acme/registry:3", Restart: true}
+		vol := Job{Name: testPrefix + "vol", Owner: testOwner, Image: "acme/registry:3", Restart: true}
 		before := volumeNames(t, cli)
 		extra := func() []string {
 			var out []string
@@ -386,17 +440,17 @@ func TestDocker(t *testing.T) {
 		_, err := d.Run(ctx, vol)
 		must(t, err)
 		first := extra()
-		if len(first) != 2 || !slices.Contains(first, "hive-vol") {
+		if len(first) != 2 || !slices.Contains(first, prefix+testPrefix+"vol") {
 			t.Fatalf("new volumes after run = %v", first)
 		}
 		st, err := d.Run(ctx, vol)
 		must(t, err)
 		got := extra()
-		if len(got) != 2 || !slices.Contains(got, "hive-vol") {
+		if len(got) != 2 || !slices.Contains(got, prefix+testPrefix+"vol") {
 			t.Errorf("new volumes after replace = %v", got)
 		}
 		for _, n := range got {
-			if n != "hive-vol" && slices.Contains(first, n) {
+			if n != prefix+testPrefix+"vol" && slices.Contains(first, n) {
 				t.Errorf("the replaced container's anonymous volume %s survives", n)
 			}
 		}
@@ -405,6 +459,58 @@ func TestDocker(t *testing.T) {
 			t.Errorf("new volumes after Kill = %v", got)
 		}
 	})
+}
+
+func TestNewDockerConfig(t *testing.T) {
+	for _, cfg := range []Config{
+		{Registry: "r", Runtime: "runsc"},
+		{Network: "n", Runtime: "runsc"},
+		{Network: "n", Registry: "r"},
+	} {
+		if _, err := NewDocker(t.Context(), cfg); err == nil {
+			t.Errorf("NewDocker(%+v) = nil error", cfg)
+		}
+	}
+}
+
+func pushUnique(t *testing.T, cli *client.Client, addr, repo string) string {
+	t.Helper()
+	ctx := t.Context()
+	maker, err := cli.ContainerCreate(ctx, &container.Config{Image: "busybox:1", Cmd: []string{"sh", "-c", "echo unique >/unique"}}, nil, nil, nil, testPrefix+"maker")
+	must(t, err)
+	must(t, cli.ContainerStart(ctx, maker.ID, container.StartOptions{}))
+	waited, errs := cli.ContainerWait(ctx, maker.ID, container.WaitConditionNotRunning)
+	select {
+	case <-waited:
+	case err := <-errs:
+		t.Fatal(err)
+	}
+	ref := addr + "/" + repo
+	_, err = cli.ContainerCommit(ctx, maker.ID, container.CommitOptions{Reference: ref})
+	must(t, err)
+	pushed, err := cli.ImagePush(ctx, ref, image.PushOptions{RegistryAuth: "e30="})
+	must(t, err)
+	must(t, jsonmessage.DisplayJSONMessagesStream(pushed, io.Discard, 0, false, nil))
+	pushed.Close()
+	_, err = cli.ImageRemove(ctx, ref, image.RemoveOptions{})
+	must(t, err)
+	must(t, cli.ContainerRemove(ctx, maker.ID, container.RemoveOptions{}))
+
+	name, tag, _ := strings.Cut(repo, ":")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/v2/"+name+"/manifests/"+tag, nil)
+	must(t, err)
+	req.Header.Set("Accept", "application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json")
+	resp, err := http.DefaultClient.Do(req)
+	must(t, err)
+	defer resp.Body.Close()
+	var m struct {
+		Layers []struct{ Digest string }
+	}
+	must(t, json.NewDecoder(resp.Body).Decode(&m))
+	if len(m.Layers) == 0 {
+		t.Fatal("manifest has no layers")
+	}
+	return strings.TrimPrefix(m.Layers[len(m.Layers)-1].Digest, "sha256:")
 }
 
 func must(t *testing.T, err error) {
@@ -473,28 +579,36 @@ func volumeNames(t *testing.T, cli *client.Client) []string {
 	return out
 }
 
-func cleanup(cli *client.Client) {
+func cleanup(cli *client.Client, addr string) {
 	ctx := context.Background()
-	cs, _ := cli.ContainerList(ctx, container.ListOptions{All: true})
-	for _, c := range cs {
-		if _, job := c.Labels[labelJob]; job || slices.Contains(c.Names, "/hive-stray") || slices.Contains(c.Names, "/"+testPrefix+"registry") {
-			_ = cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
+	rm := container.RemoveOptions{Force: true, RemoveVolumes: true}
+	for _, owner := range []string{testOwner, testOther} {
+		cs, _ := cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("label", labelOwner+"="+owner))})
+		for _, c := range cs {
+			_ = cli.ContainerRemove(ctx, c.ID, rm)
 		}
 	}
-	vs, _ := cli.VolumeList(ctx, volume.ListOptions{Filters: filters.NewArgs(filters.Arg("label", labelOwner))})
-	for _, v := range vs.Volumes {
-		_ = cli.VolumeRemove(ctx, v.Name, true)
+	for _, n := range []string{testPrefix + "registry", testPrefix + "maker", testName("stray"), testName("mismatch")} {
+		_ = cli.ContainerRemove(ctx, n, rm)
 	}
-	for _, n := range []string{"hive-bare", "hive-stray"} {
-		_ = cli.VolumeRemove(ctx, n, true)
+	for _, owner := range []string{testOwner, testOther} {
+		vs, _ := cli.VolumeList(ctx, volume.ListOptions{Filters: filters.NewArgs(filters.Arg("label", labelOwner+"="+owner))})
+		for _, v := range vs.Volumes {
+			_ = cli.VolumeRemove(ctx, v.Name, true)
+		}
+	}
+	for _, n := range []string{"bare", "stray", "mismatch"} {
+		_ = cli.VolumeRemove(ctx, prefix+testPrefix+n, true)
 	}
 	_ = cli.NetworkRemove(ctx, testNet)
 	imgs, _ := cli.ImageList(ctx, image.ListOptions{})
 	for _, im := range imgs {
 		for _, tag := range im.RepoTags {
-			if strings.HasPrefix(tag, "127.0.0.1:") {
+			if strings.HasPrefix(tag, addr+"/") {
 				_, _ = cli.ImageRemove(ctx, tag, image.RemoveOptions{})
 			}
 		}
 	}
 }
+
+func testName(n string) string { return prefix + testPrefix + n }

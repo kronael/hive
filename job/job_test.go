@@ -7,7 +7,7 @@ import (
 
 func TestValidate(t *testing.T) {
 	digest := "@sha256:" + strings.Repeat("a", 64)
-	ok := Job{Name: "web", Image: "acme/web:1"}
+	ok := Job{Name: "web", Owner: "acme", Image: "acme/web:1"}
 	cases := []struct {
 		name string
 		mod  func(*Job)
@@ -40,6 +40,12 @@ func TestValidate(t *testing.T) {
 		{"empty component", func(j *Job) { j.Image = "acme//web:1" }, false},
 		{"leading slash", func(j *Job) { j.Image = "/acme/web:1" }, false},
 		{"dot dot", func(j *Job) { j.Image = "acme/../web:1" }, false},
+		{"200 char repository", func(j *Job) { j.Image = strings.Repeat("a", 198) + "/b:1" }, true},
+		{"201 char repository", func(j *Job) { j.Image = strings.Repeat("a", 199) + "/b:1" }, false},
+		{"empty owner", func(j *Job) { j.Owner = "" }, false},
+		{"upper owner", func(j *Job) { j.Owner = "Acme" }, false},
+		{"owner with slash end", func(j *Job) { j.Owner = "acme/" }, false},
+		{"nested job owner", func(j *Job) { j.Owner = "acme/team" }, true},
 		{"env", func(j *Job) { j.Env = map[string]string{"_A1": "x", "b": ""} }, true},
 		{"env digit first", func(j *Job) { j.Env = map[string]string{"1A": "x"} }, false},
 		{"env equals", func(j *Job) { j.Env = map[string]string{"A=B": "x"} }, false},

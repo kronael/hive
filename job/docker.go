@@ -1,7 +1,6 @@
 package job
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -35,6 +34,8 @@ const (
 	pidsLimit   = 512
 	logDriver   = "syslog"
 	logFacility = "local3"
+	maxLogBytes = 1 << 20
+	finishTime  = 30 * time.Second
 )
 
 type Config struct {
@@ -48,6 +49,9 @@ type Docker struct {
 }
 
 func NewDocker(ctx context.Context, cfg Config) (*Docker, error) {
+	if cfg.Network == "" || cfg.Registry == "" || cfg.Runtime == "" {
+		return nil, errors.New("docker config needs a network, a registry and a runtime")
+	}
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
 		return nil, err
@@ -114,12 +118,12 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 	if err := Validate(j); err != nil {
 		return Status{}, err
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	cfg, host := containerSpec(j, d.cfg)
 	if err := d.pull(ctx, cfg.Image); err != nil {
 		return Status{}, err
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	old, err := d.cli.ContainerInspect(ctx, prefix+j.Name)
 	switch {
 	case err == nil:
@@ -136,6 +140,8 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 	if vol.Labels[labelOwner] != j.Owner {
 		return Status{}, ErrHeld
 	}
+	ctx, cancel := finish(ctx)
+	defer cancel()
 	if old.ContainerJSONBase != nil {
 		if err := d.remove(ctx, old.ID); err != nil {
 			return Status{}, err
@@ -158,6 +164,10 @@ func (d *Docker) pull(ctx context.Context, ref string) error {
 	}
 	defer func() { _ = rc.Close() }()
 	return jsonmessage.DisplayJSONMessagesStream(rc, io.Discard, 0, false, nil)
+}
+
+func finish(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), finishTime)
 }
 
 func (d *Docker) remove(ctx context.Context, id string) error {
@@ -213,7 +223,7 @@ func (d *Docker) List(ctx context.Context) ([]Status, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []Status
+	out := []Status{}
 	for _, c := range cs {
 		st, err := d.get(ctx, c.ID)
 		if errors.Is(err, ErrNotFound) {
@@ -224,6 +234,7 @@ func (d *Docker) List(ctx context.Context) ([]Status, error) {
 		}
 		out = append(out, st)
 	}
+	slices.SortFunc(out, func(a, b Status) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
@@ -237,8 +248,21 @@ func (d *Docker) Kill(ctx context.Context, st Status) error {
 	if cur.Name != st.Name || cur.Owner != st.Owner {
 		return ErrNotFound
 	}
+	vol, err := d.cli.VolumeInspect(ctx, prefix+cur.Name)
+	noVolume := client.IsErrNotFound(err)
+	if err != nil && !noVolume {
+		return err
+	}
+	if !noVolume && vol.Labels[labelOwner] != cur.Owner {
+		return ErrHeld
+	}
+	ctx, cancel := finish(ctx)
+	defer cancel()
 	if err := d.remove(ctx, cur.ID); err != nil {
 		return err
+	}
+	if noVolume {
+		return nil
 	}
 	return d.cli.VolumeRemove(ctx, prefix+cur.Name, false)
 }
@@ -256,9 +280,19 @@ func (d *Docker) Logs(ctx context.Context, id string, tail int) (string, error) 
 		return "", err
 	}
 	defer func() { _ = rc.Close() }()
-	var buf bytes.Buffer
+	var buf newest
 	if _, err := stdcopy.StdCopy(&buf, &buf, rc); err != nil {
 		return "", err
 	}
-	return buf.String(), nil
+	return string(buf.b), nil
+}
+
+type newest struct{ b []byte }
+
+func (n *newest) Write(p []byte) (int, error) {
+	n.b = append(n.b, p...)
+	if len(n.b) > maxLogBytes {
+		n.b = append(n.b[:0], n.b[len(n.b)-maxLogBytes:]...)
+	}
+	return len(p), nil
 }

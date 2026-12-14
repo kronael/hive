@@ -42,12 +42,17 @@ var (
 	envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
+const maxRepository = 200
+
 func Validate(j Job) error {
 	if !nameRe.MatchString(j.Name) {
 		return fmt.Errorf("invalid name %q", j.Name)
 	}
+	if !auth.ValidOwner(j.Owner) {
+		return fmt.Errorf("invalid owner %q", j.Owner)
+	}
 	m := imageRe.FindStringSubmatch(j.Image)
-	if m == nil || !strings.Contains(m[1], "/") || !auth.ValidOwner(m[1]) {
+	if m == nil || len(m[1]) > maxRepository || !strings.Contains(m[1], "/") || !auth.ValidOwner(m[1]) {
 		return fmt.Errorf("invalid image %q", j.Image)
 	}
 	for k := range j.Env {
