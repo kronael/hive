@@ -203,7 +203,10 @@ func TestLogs(t *testing.T) {
 				if json.Unmarshal([]byte(msg), &rec) != nil || rec["job"] != "logs" {
 					continue
 				}
-				for _, k := range []string{"sub", "owner", "action", "job", "image_id"} {
+				if rec["msg"] != "job_run" {
+					return fmt.Errorf("mutation line names another action: %s", msg)
+				}
+				for _, k := range []string{"sub", "owner", "job", "image_id"} {
 					if s, _ := rec[k].(string); s == "" {
 						return fmt.Errorf("mutation line lacks %s: %s", k, msg)
 					}
