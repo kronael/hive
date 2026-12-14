@@ -2,6 +2,14 @@
 set -eu
 
 : "${PREFIX:?set PREFIX to the package directory}"
+case "$PREFIX" in
+    /*) ;;
+    *)
+        printf '%s\n' 'PREFIX must be an absolute path' >&2
+        exit 2
+        ;;
+esac
+
 case "$(uname -m)" in
     x86_64)
         arch=x86_64

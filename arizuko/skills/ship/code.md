@@ -1,12 +1,39 @@
-# Code
+# Ship
 
-Use Explore to map the code you will change. Write numbered tasks, file
-paths and observable acceptance checks in `.ship/plan-<name>.md`.
-A spec with the same detail can serve as the input. Refer to it by handle.
+1. **Detect** — `command -v ship >/dev/null` or fall back (see below)
+2. **Explore** — use the Explore agent to understand the codebase and task
+3. **Plan** — write `.ship/plan-<name>.md` with concrete tasks, file paths,
+   and acceptance criteria
+4. **Run** — `ship .ship/plan-<name>.md`
+5. **Verify** — `make build && make test`
+6. **Clean** — delete completed `.ship/` artifacts
 
-Run `command -v ship`. If it resolves, give `ship` the saved plan. The
-CLI runs adversarial checks and commits its changes. If the CLI is absent,
-tell the user and carry out the plan in the current session.
+## Missing-tool fallback
 
-Run `make build && make test` and check each acceptance criterion.
-Remove the completed plan and any scratch files it produced.
+```bash
+if ! command -v ship >/dev/null 2>&1; then
+  echo "ship CLI not in image; planning + implementing in-session"
+  # Carry on with the plan, do the work yourself.
+fi
+```
+
+Tell the user "ship CLI not available here, doing it in-session" and
+proceed. Do NOT crash the turn.
+
+## Plan format
+
+```markdown
+# Plan: <name>
+
+## Tasks
+
+### 1. <task title>
+<what to do, which files, exact changes>
+
+## Acceptance
+- <verifiable check>
+```
+
+Design specs (`specs/N/*.md`) can be passed directly to ship if they already
+contain concrete deliverables, file paths, and acceptance criteria. ship runs
+adversarial verification rounds and auto-commits.

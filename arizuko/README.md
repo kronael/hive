@@ -16,25 +16,21 @@ Set its URL to `https://<D>/mcp` and restart routd.
 Use an arizuko instance that supports `--aud` on bearer minting and refuses
 bearers with an audience on its own Go receivers. See arizuko bug L481.
 
-Mint separate tokens. For each `secret set`, use the `token:` value printed
-by the preceding command.
-
-```sh
-arizuko token issue bearer "$folder" --aud "$D" --scope jobs:write --ttl 720h
-arizuko secret set "$folder" HIVE_TOKEN --value "$job_token"
-arizuko token issue bearer "$folder" --aud "$D" --scope images:write --ttl 720h
-arizuko secret set "$folder" HIVE_PUSH_TOKEN --value "$push_token"
-```
-
 Give each folder with hive grants its own `HIVE_TOKEN`. Secret lookup falls
 back through ancestors to `root`, so a missing secret can give a folder
 its ancestor's hive identity. Reserve `HIVE_TOKEN` for folder secrets. User
 secrets take precedence in the connector.
 
-Deny shell access to the job token even if the folder holds `shell:env:*`.
+Deny shell access to the job token in the folder and to both token names
+in its descendants. Denies override `shell:env:*`.
 
 ```sh
 arizuko group grant "folder:$folder" "$folder" shell:env:HIVE_TOKEN --effect deny
+descendants="$folder/*/**"
+for key in HIVE_TOKEN HIVE_PUSH_TOKEN
+do
+    arizuko group grant "folder:$descendants" "$descendants" "shell:env:$key" --effect deny
+done
 ```
 
 For a deployer, allow the push token and the five tools.
@@ -55,6 +51,28 @@ The connector still uses a token with `jobs:write`.
 arizuko group grant "folder:$folder" "$folder" shell:env:HIVE_PUSH_TOKEN --effect deny
 arizuko group grant "folder:$folder" "$folder" mcp:hive_job_list
 arizuko group grant "folder:$folder" "$folder" mcp:hive_job_logs
+```
+
+In a `role:world` folder, granted hive calls wait for human approval by default.
+
+Capture the job token directly so its value stays out of shell history.
+
+```sh
+(
+    job_token=$(arizuko token issue bearer "$folder" --aud "$D" --scope jobs:write --ttl 720h |
+        sed -n 's/^token: *//p')
+    arizuko secret set "$folder" HIVE_TOKEN --value "${job_token:?token issue failed}"
+)
+```
+
+For a deployer, also capture a separate push token.
+
+```sh
+(
+    push_token=$(arizuko token issue bearer "$folder" --aud "$D" --scope images:write --ttl 720h |
+        sed -n 's/^token: *//p')
+    arizuko secret set "$folder" HIVE_PUSH_TOKEN --value "${push_token:?token issue failed}"
+)
 ```
 
 ## Routes and egress

@@ -11,7 +11,7 @@ the section links work.
 
 ## Deploy
 
-Use core `hub` to publish under `~/public_html/`. Use core `web` to check
+Use core `hub` to publish to the public slot. Use core `web` to check
 for HTTP 200 at the public URL.
 
 ## Keep
