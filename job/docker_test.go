@@ -86,6 +86,9 @@ func TestContainerSpec(t *testing.T) {
 	if len(c.Labels) != 2 || c.Labels["hive.job"] != "web" || c.Labels["hive.owner"] != "acme/team" {
 		t.Errorf("labels = %v", c.Labels)
 	}
+	if c.Healthcheck == nil || !slices.Equal(c.Healthcheck.Test, []string{"NONE"}) {
+		t.Errorf("healthcheck = %+v", c.Healthcheck)
+	}
 	if h.NetworkMode != "hive" || h.Runtime != "runsc" {
 		t.Errorf("network %q runtime %q", h.NetworkMode, h.Runtime)
 	}

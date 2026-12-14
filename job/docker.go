@@ -95,10 +95,11 @@ func containerSpec(j Job, cfg Config) (*container.Config, *container.HostConfig)
 	}
 	name := prefix + j.Name
 	return &container.Config{
-		Image:  cfg.Registry + "/" + j.Image,
-		Cmd:    j.Cmd,
-		Env:    env,
-		Labels: map[string]string{labelJob: j.Name, labelOwner: j.Owner},
+		Image:       cfg.Registry + "/" + j.Image,
+		Cmd:         j.Cmd,
+		Env:         env,
+		Labels:      map[string]string{labelJob: j.Name, labelOwner: j.Owner},
+		Healthcheck: &container.HealthConfig{Test: []string{"NONE"}},
 	}, &container.HostConfig{
 		NetworkMode:   container.NetworkMode(cfg.Network),
 		Runtime:       cfg.Runtime,
