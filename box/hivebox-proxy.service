@@ -1,16 +1,14 @@
 [Unit]
 Description=Docker service hivebox-proxy
 After=docker.service hive.service
-Requires=docker.service
+Wants=docker.service
+StartLimitIntervalSec=0
 
 [Service]
-StartLimitInterval=0
-StartLimitBurst=100
 RestartSec=1
 TimeoutStartSec=infinity
 Restart=always
 
-ExecStartPre=-/bin/bash -c '/usr/bin/docker stop hivebox-proxy >/dev/null 2>&1'
 ExecStartPre=-/bin/bash -c '/usr/bin/docker rm -f hivebox-proxy >/dev/null 2>&1'
 ExecStop=/bin/bash -c '/usr/bin/docker rm -f hivebox-proxy >/dev/null 2>&1'
 ExecStart=/usr/bin/docker run -i --rm --name hivebox-proxy \
