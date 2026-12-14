@@ -175,8 +175,8 @@ func TestDocker(t *testing.T) {
 
 	d, err := NewDocker(ctx, Config{Network: testNet, Registry: addr, Runtime: "runsc"})
 	must(t, err)
-	if none, err := d.List(ctx); err != nil || none == nil || len(none) != 0 {
-		t.Fatalf("List on an empty host = %v, %v, want a non-nil empty slice", none, err)
+	if none, err := d.List(ctx); err != nil || none == nil || len(testJobs(none)) != 0 {
+		t.Fatalf("List before the test's jobs = %v, %v, want a non-nil slice without them", none, err)
 	}
 	web := Job{Name: testPrefix + "web", Owner: testOwner, Image: "acme/busybox:1", Cmd: longCmd, Restart: true}
 	once := Job{Name: testPrefix + "once", Owner: testOwner, Image: "acme/busybox:1", Cmd: transientCmd}
@@ -239,7 +239,7 @@ func TestDocker(t *testing.T) {
 			t.Errorf("list is not sorted: %+v", all)
 		}
 		names := map[string]bool{}
-		for _, s := range all {
+		for _, s := range testJobs(all) {
 			names[s.Name] = true
 		}
 		if !names[testPrefix+"web"] || !names[testPrefix+"once"] || len(names) != 2 {
@@ -637,3 +637,13 @@ func cleanup(cli *client.Client, addr string) {
 }
 
 func testName(n string) string { return prefix + testPrefix + n }
+
+func testJobs(all []Status) []Status {
+	var out []Status
+	for _, s := range all {
+		if strings.HasPrefix(s.Name, testPrefix) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
