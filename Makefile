@@ -38,10 +38,14 @@ e2e-host:
 	$(DOCKER) exec -e ANSIBLE_ROLES_PATH=/src/minsrv/ansible/roles hive-e2e-host \
 	  ansible-playbook -c local -i localhost, /src/hive/e2e/host.yml
 
+e2e-box: build e2e-host
+	$(DOCKER) exec -e ANSIBLE_ROLES_PATH=/src/minsrv/ansible/roles hive-e2e-host \
+	  ansible-playbook -c local -i localhost, /src/hive/e2e/box.yml
+
 clean:
 	rm -f dist/*
 	rmdir --ignore-fail-on-non-empty dist 2>/dev/null || true
 	$(DOCKER) rm -f -v hive-e2e-host
 	$(DOCKER) volume rm -f hive-e2e-docker
 
-.PHONY: build lint test clean e2e-host
+.PHONY: build lint test clean e2e-host e2e-box

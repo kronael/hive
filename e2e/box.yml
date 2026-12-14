@@ -1,0 +1,11 @@
+---
+- hosts: localhost
+  connection: local
+  roles:
+    - role: hive
+      vars:
+        hive_src: /src/hive
+        hive_domain: hive.test
+        hive_tls_issuer: internal
+        hive_jwks_url: http://127.0.0.1:9999/v1/keys
+        allowed_users: [hive]
