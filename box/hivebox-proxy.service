@@ -11,14 +11,14 @@ Restart=always
 
 ExecStartPre=-/bin/bash -c '/usr/bin/docker rm -f hivebox-proxy >/dev/null 2>&1'
 ExecStop=/bin/bash -c '/usr/bin/docker rm -f hivebox-proxy >/dev/null 2>&1'
-ExecStart=/usr/bin/docker run -i --rm --name hivebox-proxy \
+ExecStart=/usr/bin/docker run -i --rm --name hivebox-proxy --label hive.box=1 \
     --network hive --network hivebox \
     -p 80:80 -p 443:443 \
     --env-file /etc/hive/hive.env \
     -v /etc/hive/Caddyfile:/etc/caddy/Caddyfile:ro \
     -v /srv/data/hive/caddy:/data \
     -v /srv/run/hive:/srv/run/hive \
-    caddy:2
+    caddy:2.11.9
 
 SyslogIdentifier=hivebox-proxy
 SyslogFacility=local3
