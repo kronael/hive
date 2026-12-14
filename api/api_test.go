@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -384,6 +385,8 @@ func TestActions(t *testing.T) {
 			text string
 		}{
 			{job.ErrHeld, 409, job.ErrHeld.Error()},
+			{fmt.Errorf("%w: manifest unknown", job.ErrPull), 400, "image pull failed: manifest unknown"},
+			{fmt.Errorf("%w: failed to load /nonexistent", job.ErrStart), 500, "job start failed: failed to load /nonexistent"},
 			{errors.New("docker exploded: secret detail"), 500, "internal error"},
 		} {
 			for face, call := range map[string]func(*testing.T, string, action) (int, string){"rest": r.rest, "mcp": r.mcp} {

@@ -216,6 +216,10 @@ func failure(err error) *refusal {
 		return &refusal{http.StatusNotFound, job.ErrNotFound.Error()}
 	case errors.Is(err, job.ErrHeld):
 		return &refusal{http.StatusConflict, job.ErrHeld.Error()}
+	case errors.Is(err, job.ErrPull):
+		return &refusal{http.StatusBadRequest, err.Error()}
+	case errors.Is(err, job.ErrStart):
+		return &refusal{http.StatusInternalServerError, err.Error()}
 	}
 	slog.Error("action failed", "err", err)
 	return &refusal{http.StatusInternalServerError, "internal error"}

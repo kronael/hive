@@ -13,6 +13,8 @@ import (
 var (
 	ErrHeld     = errors.New("name held by another owner")
 	ErrNotFound = errors.New("no such job")
+	ErrPull     = errors.New("image pull failed")
+	ErrStart    = errors.New("job start failed")
 )
 
 type Job struct {
