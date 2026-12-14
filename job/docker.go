@@ -1,0 +1,264 @@
+package job
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/mount"
+	"github.com/docker/docker/api/types/system"
+	"github.com/docker/docker/api/types/volume"
+	"github.com/docker/docker/client"
+	"github.com/docker/docker/pkg/jsonmessage"
+	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/kronael/hive/auth"
+)
+
+const (
+	prefix      = "hive-"
+	labelJob    = "hive.job"
+	labelOwner  = "hive.owner"
+	runtimeArg  = "--overlay2=root:memory,size=64m"
+	dataPath    = "/data"
+	memoryBytes = 512 << 20
+	pidsLimit   = 512
+	logDriver   = "syslog"
+	logFacility = "local3"
+)
+
+type Config struct {
+	Network, Registry, Runtime string
+}
+
+type Docker struct {
+	cli *client.Client
+	cfg Config
+	mu  sync.Mutex
+}
+
+func NewDocker(ctx context.Context, cfg Config) (*Docker, error) {
+	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	if err != nil {
+		return nil, err
+	}
+	info, err := cli.Info(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("docker info: %w", err)
+	}
+	if err := checkHost(info, cfg.Runtime); err != nil {
+		return nil, err
+	}
+	return &Docker{cli: cli, cfg: cfg}, nil
+}
+
+func checkHost(info system.Info, runtime string) error {
+	rt, ok := info.Runtimes[runtime]
+	if !ok {
+		return fmt.Errorf("docker has no runtime %q", runtime)
+	}
+	if !slices.Contains(rt.Args, runtimeArg) {
+		return fmt.Errorf("runtime %q is registered without %s", runtime, runtimeArg)
+	}
+	for limit, ok := range map[string]bool{"memory": info.MemoryLimit, "swap": info.SwapLimit, "pids": info.PidsLimit} {
+		if !ok {
+			return fmt.Errorf("docker reports no %s limit", limit)
+		}
+	}
+	return nil
+}
+
+func containerSpec(j Job, cfg Config) (*container.Config, *container.HostConfig) {
+	env := make([]string, 0, len(j.Env))
+	for k, v := range j.Env {
+		env = append(env, k+"="+v)
+	}
+	slices.Sort(env)
+	pids := int64(pidsLimit)
+	policy := container.RestartPolicyDisabled
+	if j.Restart {
+		policy = container.RestartPolicyUnlessStopped
+	}
+	name := prefix + j.Name
+	return &container.Config{
+		Image:  cfg.Registry + "/" + j.Image,
+		Cmd:    j.Cmd,
+		Env:    env,
+		Labels: map[string]string{labelJob: j.Name, labelOwner: j.Owner},
+	}, &container.HostConfig{
+		NetworkMode:   container.NetworkMode(cfg.Network),
+		Runtime:       cfg.Runtime,
+		CapDrop:       []string{"ALL"},
+		SecurityOpt:   []string{"no-new-privileges"},
+		RestartPolicy: container.RestartPolicy{Name: policy},
+		Resources:     container.Resources{Memory: memoryBytes, MemorySwap: memoryBytes, PidsLimit: &pids},
+		LogConfig: container.LogConfig{
+			Type:   logDriver,
+			Config: map[string]string{"syslog-facility": logFacility, "tag": name},
+		},
+		Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: name, Target: dataPath}},
+	}
+}
+
+func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
+	if err := Validate(j); err != nil {
+		return Status{}, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cfg, host := containerSpec(j, d.cfg)
+	if err := d.pull(ctx, cfg.Image); err != nil {
+		return Status{}, err
+	}
+	old, err := d.cli.ContainerInspect(ctx, prefix+j.Name)
+	switch {
+	case err == nil:
+		if st, ok := d.status(old); !ok || st.Owner != j.Owner {
+			return Status{}, ErrHeld
+		}
+	case !client.IsErrNotFound(err):
+		return Status{}, err
+	}
+	vol, err := d.cli.VolumeCreate(ctx, volume.CreateOptions{Name: prefix + j.Name, Labels: map[string]string{labelOwner: j.Owner}})
+	if err != nil {
+		return Status{}, err
+	}
+	if vol.Labels[labelOwner] != j.Owner {
+		return Status{}, ErrHeld
+	}
+	if old.ContainerJSONBase != nil {
+		if err := d.remove(ctx, old.ID); err != nil {
+			return Status{}, err
+		}
+	}
+	created, err := d.cli.ContainerCreate(ctx, cfg, host, nil, nil, prefix+j.Name)
+	if err != nil {
+		return Status{}, err
+	}
+	if err := d.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
+		return Status{}, err
+	}
+	return d.get(ctx, created.ID)
+}
+
+func (d *Docker) pull(ctx context.Context, ref string) error {
+	rc, err := d.cli.ImagePull(ctx, ref, image.PullOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	return jsonmessage.DisplayJSONMessagesStream(rc, io.Discard, 0, false, nil)
+}
+
+func (d *Docker) remove(ctx context.Context, id string) error {
+	return d.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true})
+}
+
+func (d *Docker) Get(ctx context.Context, name string) (Status, error) {
+	if !nameRe.MatchString(name) {
+		return Status{}, ErrNotFound
+	}
+	return d.get(ctx, prefix+name)
+}
+
+func (d *Docker) get(ctx context.Context, ref string) (Status, error) {
+	c, err := d.cli.ContainerInspect(ctx, ref)
+	if client.IsErrNotFound(err) {
+		return Status{}, ErrNotFound
+	}
+	if err != nil {
+		return Status{}, err
+	}
+	st, ok := d.status(c)
+	if !ok {
+		return Status{}, ErrNotFound
+	}
+	return st, nil
+}
+
+func (d *Docker) status(c types.ContainerJSON) (Status, bool) {
+	if c.ContainerJSONBase == nil || c.Config == nil || c.State == nil || c.HostConfig == nil {
+		return Status{}, false
+	}
+	name, owner := c.Config.Labels[labelJob], c.Config.Labels[labelOwner]
+	if !nameRe.MatchString(name) || c.Name != "/"+prefix+name || !auth.ValidOwner(owner) {
+		return Status{}, false
+	}
+	started, _ := time.Parse(time.RFC3339Nano, c.State.StartedAt)
+	return Status{
+		ID:        c.ID,
+		Name:      name,
+		Owner:     owner,
+		Image:     strings.TrimPrefix(c.Config.Image, d.cfg.Registry+"/"),
+		ImageID:   c.Image,
+		Restart:   c.HostConfig.RestartPolicy.Name == container.RestartPolicyUnlessStopped,
+		State:     c.State.Status,
+		ExitCode:  c.State.ExitCode,
+		StartedAt: started,
+	}, true
+}
+
+func (d *Docker) List(ctx context.Context) ([]Status, error) {
+	cs, err := d.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("label", labelJob))})
+	if err != nil {
+		return nil, err
+	}
+	var out []Status
+	for _, c := range cs {
+		st, err := d.get(ctx, c.ID)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+func (d *Docker) Kill(ctx context.Context, st Status) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cur, err := d.get(ctx, st.ID)
+	if err != nil {
+		return err
+	}
+	if cur.Name != st.Name || cur.Owner != st.Owner {
+		return ErrNotFound
+	}
+	if err := d.remove(ctx, cur.ID); err != nil {
+		return err
+	}
+	return d.cli.VolumeRemove(ctx, prefix+cur.Name, false)
+}
+
+func (d *Docker) Logs(ctx context.Context, id string, tail int) (string, error) {
+	if _, err := d.get(ctx, id); err != nil {
+		return "", err
+	}
+	n := "all"
+	if tail > 0 {
+		n = strconv.Itoa(tail)
+	}
+	rc, err := d.cli.ContainerLogs(ctx, id, container.LogsOptions{ShowStdout: true, ShowStderr: true, Tail: n})
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rc.Close() }()
+	var buf bytes.Buffer
+	if _, err := stdcopy.StdCopy(&buf, &buf, rc); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}

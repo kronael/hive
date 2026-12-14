@@ -1,0 +1,59 @@
+package job
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/kronael/hive/auth"
+)
+
+var (
+	ErrHeld     = errors.New("name held by another owner")
+	ErrNotFound = errors.New("no such job")
+)
+
+type Job struct {
+	Name    string            `json:"-"`
+	Owner   string            `json:"-"`
+	Image   string            `json:"image"`
+	Cmd     []string          `json:"cmd,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	Restart bool              `json:"restart"`
+}
+
+type Status struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Owner     string    `json:"owner"`
+	Image     string    `json:"image"`
+	ImageID   string    `json:"image_id"`
+	Restart   bool      `json:"restart"`
+	State     string    `json:"state"`
+	ExitCode  int       `json:"exit_code"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+var (
+	nameRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,56}[a-z0-9])?$`)
+	imageRe  = regexp.MustCompile(`^([^:@]+)(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})$`)
+	envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+func Validate(j Job) error {
+	if !nameRe.MatchString(j.Name) {
+		return fmt.Errorf("invalid name %q", j.Name)
+	}
+	m := imageRe.FindStringSubmatch(j.Image)
+	if m == nil || !strings.Contains(m[1], "/") || !auth.ValidOwner(m[1]) {
+		return fmt.Errorf("invalid image %q", j.Image)
+	}
+	for k := range j.Env {
+		if !envKeyRe.MatchString(k) {
+			return fmt.Errorf("invalid env key %q", k)
+		}
+	}
+	return nil
+}
