@@ -115,3 +115,20 @@ func TestCert(t *testing.T) {
 		}
 	})
 }
+
+func TestCertRefuses(t *testing.T) {
+	ca := newSigner(t)
+	user := newSigner(t)
+	now := time.Now()
+	for name, c := range map[string]auth.Caller{
+		"zero expiry":   {Sub: "user:1", Owner: "acme"},
+		"before 1970":   {Sub: "user:1", Owner: "acme", Expires: time.Unix(-1, 0)},
+		"expired":       {Sub: "user:1", Owner: "acme", Expires: now.Add(-time.Second)},
+		"invalid owner": {Sub: "user:1", Owner: "acme;id", Expires: now.Add(time.Hour)},
+		"empty owner":   {Sub: "user:1", Expires: now.Add(time.Hour)},
+	} {
+		if _, err := signCert(ca, user.PublicKey(), c, now); err == nil {
+			t.Errorf("%s: signed", name)
+		}
+	}
+}

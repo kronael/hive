@@ -23,6 +23,7 @@ const (
 	maxTail     = 1000
 	maxBody     = 1 << 20
 	probeImage  = "a/a:1"
+	probeOwner  = "a"
 )
 
 type Jobs interface {
@@ -97,7 +98,7 @@ func (s *Server) gate(next http.Handler) http.Handler {
 
 func (s *Server) tls(w http.ResponseWriter, r *http.Request) {
 	label, ok := strings.CutSuffix(r.URL.Query().Get("domain"), "."+s.Domain)
-	if !ok || job.Validate(job.Job{Name: label, Image: probeImage}) != nil {
+	if !ok || job.Validate(job.Job{Name: label, Owner: probeOwner, Image: probeImage}) != nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -109,13 +110,13 @@ func (s *Server) tls(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) run(ctx context.Context, c auth.Caller, j job.Job) (any, error) {
+	j.Owner = c.Owner
 	if err := job.Validate(j); err != nil {
 		return nil, &refusal{http.StatusBadRequest, err.Error()}
 	}
 	if !auth.Owns(c.Owner, imageRepo(j.Image)) {
 		return nil, &refusal{http.StatusForbidden, "image outside " + c.Owner}
 	}
-	j.Owner = c.Owner
 	st, err := s.Jobs.Run(ctx, j)
 	if err != nil {
 		return nil, err

@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/rand"
+	"errors"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -15,6 +16,12 @@ const (
 )
 
 func signCert(ca ssh.Signer, pub ssh.PublicKey, c auth.Caller, now time.Time) (*ssh.Certificate, error) {
+	if !auth.ValidOwner(c.Owner) {
+		return nil, errors.New("invalid owner")
+	}
+	if !c.Expires.After(now) {
+		return nil, errors.New("caller has expired")
+	}
 	end := now.Add(certValidity)
 	if c.Expires.Before(end) {
 		end = c.Expires
