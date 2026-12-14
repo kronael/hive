@@ -76,7 +76,7 @@ func checkHost(info system.Info, runtime string) error {
 	if !slices.Contains(rt.Args, runtimeArg) {
 		return fmt.Errorf("runtime %q is registered without %s", runtime, runtimeArg)
 	}
-	for limit, ok := range map[string]bool{"memory": info.MemoryLimit, "swap": info.SwapLimit, "pids": info.PidsLimit} {
+	for limit, ok := range map[string]bool{"memory": info.MemoryLimit, "swap": info.SwapLimit, "pids": info.PidsLimit, "cpu quota": info.CPUCfsQuota} {
 		if !ok {
 			return fmt.Errorf("docker reports no %s limit", limit)
 		}

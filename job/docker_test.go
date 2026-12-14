@@ -26,9 +26,9 @@ import (
 
 func TestHost(t *testing.T) {
 	hel5 := []string{"--directfs=false", runtimeArg, "--gvisor-marker-file=true"}
-	info := func(args []string, mem, swap, pids bool) system.Info {
+	info := func(args []string, mem, swap, pids, cpu bool) system.Info {
 		return system.Info{
-			MemoryLimit: mem, SwapLimit: swap, PidsLimit: pids,
+			MemoryLimit: mem, SwapLimit: swap, PidsLimit: pids, CPUCfsQuota: cpu,
 			Runtimes: map[string]system.RuntimeWithStatus{
 				"runc":  {},
 				"runsc": {Runtime: system.Runtime{Path: "/usr/bin/runsc", Args: args}},
@@ -41,15 +41,16 @@ func TestHost(t *testing.T) {
 		runtime string
 		want    string
 	}{
-		{"hel5 registration", info(hel5, true, true, true), "runsc", ""},
-		{"argument only", info([]string{runtimeArg}, true, true, true), "runsc", ""},
-		{"no such runtime", info(hel5, true, true, true), "kata", "no runtime"},
-		{"no arguments", info(nil, true, true, true), "runsc", "without"},
-		{"other size", info([]string{"--overlay2=root:memory,size=128m"}, true, true, true), "runsc", "without"},
-		{"overlay on disk", info([]string{"--overlay2=root:self"}, true, true, true), "runsc", "without"},
-		{"no memory limit", info(hel5, false, true, true), "runsc", "memory"},
-		{"no swap limit", info(hel5, true, false, true), "runsc", "swap"},
-		{"no pids limit", info(hel5, true, true, false), "runsc", "pids"},
+		{"hel5 registration", info(hel5, true, true, true, true), "runsc", ""},
+		{"argument only", info([]string{runtimeArg}, true, true, true, true), "runsc", ""},
+		{"no such runtime", info(hel5, true, true, true, true), "kata", "no runtime"},
+		{"no arguments", info(nil, true, true, true, true), "runsc", "without"},
+		{"other size", info([]string{"--overlay2=root:memory,size=128m"}, true, true, true, true), "runsc", "without"},
+		{"overlay on disk", info([]string{"--overlay2=root:self"}, true, true, true, true), "runsc", "without"},
+		{"no memory limit", info(hel5, false, true, true, true), "runsc", "memory"},
+		{"no swap limit", info(hel5, true, false, true, true), "runsc", "swap"},
+		{"no pids limit", info(hel5, true, true, false, true), "runsc", "pids"},
+		{"no cpu quota", info(hel5, true, true, true, false), "runsc", "cpu quota"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
