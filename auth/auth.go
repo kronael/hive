@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -44,12 +45,11 @@ type Verifier struct {
 }
 
 type keySet struct {
-	url      string
-	client   *http.Client
-	interval time.Duration
-	mu       sync.Mutex
-	keys     []jose.JSONWebKey
-	fetched  time.Time
+	url     string
+	client  *http.Client
+	mu      sync.Mutex
+	keys    []jose.JSONWebKey
+	fetched time.Time
 }
 
 func newKeySet(jwksURL string) *keySet {
@@ -59,7 +59,6 @@ func newKeySet(jwksURL string) *keySet {
 			Timeout:       fetchTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		interval: refreshInterval,
 	}
 }
 
@@ -69,11 +68,14 @@ func (k *keySet) find(ctx context.Context, kid string) (jose.JSONWebKey, bool) {
 	if key, ok := k.lookup(kid); ok {
 		return key, true
 	}
-	if !k.fetched.IsZero() && time.Since(k.fetched) < k.interval {
+	if !k.fetched.IsZero() && time.Since(k.fetched) < refreshInterval {
 		return jose.JSONWebKey{}, false
 	}
 	k.fetched = time.Now()
-	if keys, err := k.fetch(context.WithoutCancel(ctx)); err == nil {
+	keys, err := k.fetch(context.WithoutCancel(ctx))
+	if err != nil {
+		slog.Warn("key fetch failed", "url", k.url, "err", err)
+	} else {
 		k.keys = keys
 	}
 	return k.lookup(kid)
@@ -113,36 +115,22 @@ func (k *keySet) fetch(ctx context.Context) ([]jose.JSONWebKey, error) {
 }
 
 type claims struct {
-	Sub       string
-	Typ       string
-	Scope     []string
-	Aud       string
-	Iss       string
-	Iat       int64
-	Nbf       int64
-	Exp       int64
-	ParentJTI string
-	Folder    string
+	Sub       string   `json:"sub"`
+	Typ       string   `json:"typ"`
+	Scope     []string `json:"scope"`
+	Aud       string   `json:"aud"`
+	Iss       string   `json:"iss"`
+	Iat       int64    `json:"iat"`
+	Nbf       int64    `json:"nbf"`
+	Exp       int64    `json:"exp"`
+	ParentJTI string   `json:"parent_jti"`
+	Folder    string   `json:"arz/folder"`
 }
 
 func parseClaims(payload []byte) (claims, error) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &raw); err != nil {
-		return claims{}, err
-	}
 	var c claims
-	fields := map[string]any{
-		"sub": &c.Sub, "typ": &c.Typ, "scope": &c.Scope, "aud": &c.Aud, "iss": &c.Iss,
-		"iat": &c.Iat, "nbf": &c.Nbf, "exp": &c.Exp, "parent_jti": &c.ParentJTI, "arz/folder": &c.Folder,
-	}
-	for name, dst := range fields {
-		if v, ok := raw[name]; ok {
-			if err := json.Unmarshal(v, dst); err != nil {
-				return claims{}, err
-			}
-		}
-	}
-	return c, nil
+	err := json.Unmarshal(payload, &c)
+	return c, err
 }
 
 func NewVerifier(jwksURL, audience string) (*Verifier, error) {

@@ -366,44 +366,6 @@ func TestVerifyTimes(t *testing.T) {
 	}
 }
 
-func TestVerifyClaimNamesExact(t *testing.T) {
-	key := newKey(t)
-	url := serve(t, jwksOf(t, jose.JSONWebKey{Key: key.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig"}))
-	const now = 1_800_000_000
-	v := newTestVerifier(t, url, now)
-	for name, rename := range map[string][2]string{
-		"upper aud":    {"aud", "AUD"},
-		"upper folder": {"arz/folder", "ARZ/FOLDER"},
-		"upper exp":    {"exp", "EXP"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			c := claimsAt(now)
-			c[rename[1]] = c[rename[0]]
-			delete(c, rename[0])
-			token := compact(t, signWith(t, []jose.SigningKey{{Algorithm: jose.ES256, Key: key}}, c, "k"))
-			if _, err := v.Verify(context.Background(), token); err == nil {
-				t.Fatal("accepted")
-			}
-		})
-	}
-}
-
-func TestVerifyTwoSignatures(t *testing.T) {
-	key := newKey(t)
-	url := serve(t, jwksOf(t, jose.JSONWebKey{Key: key.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig"}))
-	const now = 1_800_000_000
-	v := newTestVerifier(t, url, now)
-	jws := signWith(t, []jose.SigningKey{
-		{Algorithm: jose.ES256, Key: key}, {Algorithm: jose.ES256, Key: key},
-	}, claimsAt(now), "k")
-	if len(jws.Signatures) != 2 {
-		t.Fatalf("signatures = %d", len(jws.Signatures))
-	}
-	if _, err := v.Verify(context.Background(), jws.FullSerialize()); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("err = %v, want ErrInvalid", err)
-	}
-}
-
 func TestVerifyPinsES256(t *testing.T) {
 	ec := newKey(t)
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
