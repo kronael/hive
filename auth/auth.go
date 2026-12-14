@@ -50,6 +50,7 @@ type keySet struct {
 	mu      sync.Mutex
 	keys    []jose.JSONWebKey
 	fetched time.Time
+	flight  chan struct{}
 }
 
 func newKeySet(jwksURL string) *keySet {
@@ -68,11 +69,24 @@ func (k *keySet) find(ctx context.Context, kid string) (jose.JSONWebKey, bool) {
 		k.mu.Unlock()
 		return key, true
 	}
+	if flight := k.flight; flight != nil {
+		k.mu.Unlock()
+		select {
+		case <-flight:
+		case <-ctx.Done():
+			return jose.JSONWebKey{}, false
+		}
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		return k.lookup(kid)
+	}
 	if !k.fetched.IsZero() && time.Since(k.fetched) < refreshInterval {
 		k.mu.Unlock()
 		return jose.JSONWebKey{}, false
 	}
 	k.fetched = time.Now()
+	flight := make(chan struct{})
+	k.flight = flight
 	k.mu.Unlock()
 	keys, err := k.fetch(context.WithoutCancel(ctx))
 	k.mu.Lock()
@@ -82,6 +96,8 @@ func (k *keySet) find(ctx context.Context, kid string) (jose.JSONWebKey, bool) {
 	} else {
 		k.keys = keys
 	}
+	k.flight = nil
+	close(flight)
 	return k.lookup(kid)
 }
 

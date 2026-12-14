@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -479,6 +480,46 @@ func TestKeyFetchBounded(t *testing.T) {
 		case err := <-done:
 			t.Fatalf("unknown kid returned before the fetch ended: %v", err)
 		default:
+		}
+	})
+
+	t.Run("unknown kid waits for the fetch in flight", func(t *testing.T) {
+		var fetches atomic.Int32
+		started := make(chan struct{})
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if fetches.Add(1) == 1 {
+				close(started)
+			}
+			<-release
+			_, _ = w.Write(set)
+		}))
+		t.Cleanup(srv.Close)
+		var once sync.Once
+		unblock := func() { once.Do(func() { close(release) }) }
+		t.Cleanup(unblock)
+		v := newTestVerifier(t, srv.URL, now)
+		errs := make(chan error, 2)
+		verify := func() {
+			_, err := v.Verify(context.Background(), sign("k"))
+			errs <- err
+		}
+		go verify()
+		<-started
+		go verify()
+		select {
+		case err := <-errs:
+			t.Fatalf("a cold-start caller returned before the fetch ended: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+		unblock()
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatalf("cold-start caller: %v", err)
+			}
+		}
+		if n := fetches.Load(); n != 1 {
+			t.Fatalf("fetches = %d, want 1", n)
 		}
 	})
 
