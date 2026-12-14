@@ -5,11 +5,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -250,7 +252,7 @@ func TestJWKSURL(t *testing.T) {
 			t.Errorf("NewVerifier(%q): %v", u, err)
 		}
 	}
-	for _, u := range []string{"http://example.com/v1/keys", "ftp://localhost/keys", "://"} {
+	for _, u := range []string{"http://example.com/v1/keys", "ftp://localhost/keys", "://", "https://", "https:///v1/keys"} {
 		if _, err := NewVerifier(u, "hive.test"); err == nil {
 			t.Errorf("NewVerifier(%q): no error", u)
 		}
@@ -258,4 +260,237 @@ func TestJWKSURL(t *testing.T) {
 	if _, err := NewVerifier("https://example.com/v1/keys", ""); err == nil {
 		t.Error("empty audience accepted")
 	}
+}
+
+func newKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func jwksOf(t *testing.T, keys ...jose.JSONWebKey) []byte {
+	t.Helper()
+	b, err := json.Marshal(jose.JSONWebKeySet{Keys: keys})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func claimsAt(now int64) map[string]any {
+	return map[string]any{
+		"sub": "user:a", "typ": "user", "scope": []string{"jobs:write"}, "aud": "hive.test",
+		"iss": "authd", "iat": now, "nbf": now, "exp": now + 3600, "arz/folder": "acme/web",
+	}
+}
+
+func signWith(t *testing.T, opts []jose.SigningKey, c map[string]any, kids ...string) *jose.JSONWebSignature {
+	t.Helper()
+	payload, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signer jose.Signer
+	if len(opts) == 1 {
+		signer, err = jose.NewSigner(opts[0], (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kids[0]))
+	} else {
+		signer, err = jose.NewMultiSigner(opts, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kids[0]))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	jws, err := signer.Sign(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return jws
+}
+
+func compact(t *testing.T, jws *jose.JSONWebSignature) string {
+	t.Helper()
+	s, err := jws.CompactSerialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func newTestVerifier(t *testing.T, url string, now int64) *Verifier {
+	t.Helper()
+	v, err := NewVerifier(url, "hive.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.now = func() time.Time { return time.Unix(now, 0) }
+	return v
+}
+
+func TestVerifyTimes(t *testing.T) {
+	key := newKey(t)
+	url := serve(t, jwksOf(t, jose.JSONWebKey{Key: key.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig"}))
+	const now = 1_800_000_000
+	v := newTestVerifier(t, url, now)
+	sign := func(c map[string]any) string {
+		return compact(t, signWith(t, []jose.SigningKey{{Algorithm: jose.ES256, Key: key}}, c, "k"))
+	}
+	with := func(k string, val any) map[string]any {
+		c := claimsAt(now)
+		c[k] = val
+		return c
+	}
+	cases := []struct {
+		name string
+		c    map[string]any
+		ok   bool
+	}{
+		{"future nbf", with("nbf", now+3600), false},
+		{"nbf inside skew", with("nbf", now+30), true},
+		{"nbf outside skew", with("nbf", now+31), false},
+		{"exp inside skew", with("exp", now-30), true},
+		{"exp outside skew", with("exp", now-31), false},
+		{"service token", with("typ", "service"), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := v.Verify(context.Background(), sign(tc.c))
+			if tc.ok && err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if !tc.ok && !errors.Is(err, ErrInvalid) {
+				t.Fatalf("err = %v, want ErrInvalid", err)
+			}
+		})
+	}
+}
+
+func TestVerifyClaimNamesExact(t *testing.T) {
+	key := newKey(t)
+	url := serve(t, jwksOf(t, jose.JSONWebKey{Key: key.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig"}))
+	const now = 1_800_000_000
+	v := newTestVerifier(t, url, now)
+	for name, rename := range map[string][2]string{
+		"upper aud":    {"aud", "AUD"},
+		"upper folder": {"arz/folder", "ARZ/FOLDER"},
+		"upper exp":    {"exp", "EXP"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := claimsAt(now)
+			c[rename[1]] = c[rename[0]]
+			delete(c, rename[0])
+			token := compact(t, signWith(t, []jose.SigningKey{{Algorithm: jose.ES256, Key: key}}, c, "k"))
+			if _, err := v.Verify(context.Background(), token); err == nil {
+				t.Fatal("accepted")
+			}
+		})
+	}
+}
+
+func TestVerifyTwoSignatures(t *testing.T) {
+	key := newKey(t)
+	url := serve(t, jwksOf(t, jose.JSONWebKey{Key: key.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig"}))
+	const now = 1_800_000_000
+	v := newTestVerifier(t, url, now)
+	jws := signWith(t, []jose.SigningKey{
+		{Algorithm: jose.ES256, Key: key}, {Algorithm: jose.ES256, Key: key},
+	}, claimsAt(now), "k")
+	if len(jws.Signatures) != 2 {
+		t.Fatalf("signatures = %d", len(jws.Signatures))
+	}
+	if _, err := v.Verify(context.Background(), jws.FullSerialize()); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestVerifyPinsES256(t *testing.T) {
+	ec := newKey(t)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := serve(t, jwksOf(t,
+		jose.JSONWebKey{Key: ec.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig"},
+		jose.JSONWebKey{Key: &rsaKey.PublicKey, KeyID: "rsa", Algorithm: "RS256", Use: "sig"},
+	))
+	const now = 1_800_000_000
+	v := newTestVerifier(t, url, now)
+	rs := compact(t, signWith(t, []jose.SigningKey{{Algorithm: jose.RS256, Key: rsaKey}}, claimsAt(now), "rsa"))
+	if _, err := jose.ParseSignedCompact(rs, []jose.SignatureAlgorithm{jose.RS256}); err != nil {
+		t.Fatalf("control token does not parse as RS256: %v", err)
+	}
+	if _, err := v.Verify(context.Background(), rs); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("RS256 token: err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestKeyFetchBounded(t *testing.T) {
+	key := newKey(t)
+	set := jwksOf(t, jose.JSONWebKey{Key: key.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig"})
+	const now = 1_800_000_000
+	sign := func(kid string) string {
+		return compact(t, signWith(t, []jose.SigningKey{{Algorithm: jose.ES256, Key: key}}, claimsAt(now), kid))
+	}
+
+	t.Run("unknown kid refetches once per interval", func(t *testing.T) {
+		var fetches atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fetches.Add(1)
+			_, _ = w.Write(set)
+		}))
+		t.Cleanup(srv.Close)
+		v := newTestVerifier(t, srv.URL, now)
+		for range 100 {
+			if _, err := v.Verify(context.Background(), sign("forged")); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("err = %v", err)
+			}
+		}
+		if n := fetches.Load(); n != 1 {
+			t.Fatalf("fetches = %d, want 1", n)
+		}
+		if _, err := v.Verify(context.Background(), sign("k")); err != nil {
+			t.Fatalf("known kid: %v", err)
+		}
+	})
+
+	t.Run("redirect off the configured host is refused", func(t *testing.T) {
+		var hit atomic.Bool
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hit.Store(true)
+			_, _ = w.Write(set)
+		}))
+		t.Cleanup(target.Close)
+		srv := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusFound))
+		t.Cleanup(srv.Close)
+		v := newTestVerifier(t, srv.URL, now)
+		if _, err := v.Verify(context.Background(), sign("k")); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("err = %v, want ErrInvalid", err)
+		}
+		if hit.Load() {
+			t.Fatal("redirect followed")
+		}
+	})
+
+	t.Run("hung fetch times out", func(t *testing.T) {
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) { <-release }))
+		t.Cleanup(srv.Close)
+		t.Cleanup(func() { close(release) })
+		v := newTestVerifier(t, srv.URL, now)
+		v.keys.client.Timeout = 100 * time.Millisecond
+		done := make(chan error, 1)
+		go func() {
+			_, err := v.Verify(context.Background(), sign("k"))
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("err = %v, want ErrInvalid", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("fetch did not time out")
+		}
+	})
 }

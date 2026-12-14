@@ -5,18 +5,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/coreos/go-oidc/v3/oidc"
 	jose "github.com/go-jose/go-jose/v4"
 )
 
 const (
 	issuer    = "authd"
 	clockSkew = 30 * time.Second
+
+	fetchTimeout    = 5 * time.Second
+	refreshInterval = 10 * time.Second
+	maxKeySetBytes  = 1 << 20
 )
 
 var (
@@ -32,22 +38,111 @@ type Caller struct {
 }
 
 type Verifier struct {
-	keys     *oidc.RemoteKeySet
+	keys     *keySet
 	audience string
 	now      func() time.Time
 }
 
+type keySet struct {
+	url      string
+	client   *http.Client
+	interval time.Duration
+	mu       sync.Mutex
+	keys     []jose.JSONWebKey
+	fetched  time.Time
+}
+
+func newKeySet(jwksURL string) *keySet {
+	return &keySet{
+		url: jwksURL,
+		client: &http.Client{
+			Timeout:       fetchTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		interval: refreshInterval,
+	}
+}
+
+func (k *keySet) find(ctx context.Context, kid string) (jose.JSONWebKey, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if key, ok := k.lookup(kid); ok {
+		return key, true
+	}
+	if !k.fetched.IsZero() && time.Since(k.fetched) < k.interval {
+		return jose.JSONWebKey{}, false
+	}
+	k.fetched = time.Now()
+	if keys, err := k.fetch(context.WithoutCancel(ctx)); err == nil {
+		k.keys = keys
+	}
+	return k.lookup(kid)
+}
+
+func (k *keySet) lookup(kid string) (jose.JSONWebKey, bool) {
+	for _, key := range k.keys {
+		if key.KeyID == kid {
+			return key, true
+		}
+	}
+	return jose.JSONWebKey{}, false
+}
+
+func (k *keySet) fetch(ctx context.Context) ([]jose.JSONWebKey, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := k.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close() //nolint:errcheck // read-only body; close error unactionable
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("jwks fetch: status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxKeySetBytes))
+	if err != nil {
+		return nil, err
+	}
+	var set jose.JSONWebKeySet
+	if err := json.Unmarshal(body, &set); err != nil {
+		return nil, err
+	}
+	return set.Keys, nil
+}
+
 type claims struct {
-	Sub       string   `json:"sub"`
-	Typ       string   `json:"typ"`
-	Scope     []string `json:"scope"`
-	Aud       string   `json:"aud"`
-	Iss       string   `json:"iss"`
-	Iat       int64    `json:"iat"`
-	Nbf       int64    `json:"nbf"`
-	Exp       int64    `json:"exp"`
-	ParentJTI string   `json:"parent_jti"`
-	Folder    string   `json:"arz/folder"`
+	Sub       string
+	Typ       string
+	Scope     []string
+	Aud       string
+	Iss       string
+	Iat       int64
+	Nbf       int64
+	Exp       int64
+	ParentJTI string
+	Folder    string
+}
+
+func parseClaims(payload []byte) (claims, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &raw); err != nil {
+		return claims{}, err
+	}
+	var c claims
+	fields := map[string]any{
+		"sub": &c.Sub, "typ": &c.Typ, "scope": &c.Scope, "aud": &c.Aud, "iss": &c.Iss,
+		"iat": &c.Iat, "nbf": &c.Nbf, "exp": &c.Exp, "parent_jti": &c.ParentJTI, "arz/folder": &c.Folder,
+	}
+	for name, dst := range fields {
+		if v, ok := raw[name]; ok {
+			if err := json.Unmarshal(v, dst); err != nil {
+				return claims{}, err
+			}
+		}
+	}
+	return c, nil
 }
 
 func NewVerifier(jwksURL, audience string) (*Verifier, error) {
@@ -58,28 +153,39 @@ func NewVerifier(jwksURL, audience string) (*Verifier, error) {
 	if err != nil {
 		return nil, fmt.Errorf("jwks url: %w", err)
 	}
+	if u.Hostname() == "" {
+		return nil, fmt.Errorf("jwks url %q: no host", jwksURL)
+	}
 	local := u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"
 	if u.Scheme != "https" && (u.Scheme != "http" || !local) {
 		return nil, fmt.Errorf("jwks url %q: want https, or http on localhost or 127.0.0.1", jwksURL)
 	}
 	return &Verifier{
-		keys:     oidc.NewRemoteKeySet(context.Background(), jwksURL),
+		keys:     newKeySet(jwksURL),
 		audience: audience,
 		now:      time.Now,
 	}, nil
 }
 
 func (v *Verifier) Verify(ctx context.Context, token string) (Caller, error) {
-	jws, err := jose.ParseSigned(token, []jose.SignatureAlgorithm{jose.ES256})
-	if err != nil || len(jws.Signatures) != 1 {
-		return Caller{}, ErrInvalid
-	}
-	payload, err := v.keys.VerifySignature(ctx, token)
+	jws, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil {
 		return Caller{}, ErrInvalid
 	}
-	var c claims
-	if err := json.Unmarshal(payload, &c); err != nil {
+	kid := jws.Signatures[0].Header.KeyID
+	if kid == "" {
+		return Caller{}, ErrInvalid
+	}
+	key, ok := v.keys.find(ctx, kid)
+	if !ok {
+		return Caller{}, ErrInvalid
+	}
+	payload, err := jws.Verify(&key)
+	if err != nil {
+		return Caller{}, ErrInvalid
+	}
+	c, err := parseClaims(payload)
+	if err != nil {
 		return Caller{}, ErrInvalid
 	}
 	if c.Iss != issuer || c.Aud != v.audience || c.Exp == 0 || c.Nbf == 0 || c.Iat == 0 {
