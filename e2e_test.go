@@ -1,0 +1,545 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kronael/hive/auth/authtest"
+	"github.com/kronael/hive/job"
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+const (
+	e2eDomain = "hive.test"
+	e2eDir    = "/tmp/hive-e2e"
+	caddyRoot = "/srv/data/hive/caddy/caddy/pki/authorities/local/root.crt"
+	hello     = `echo hello >/data/index.html; echo started; exec httpd -f -p 8080 -h /data`
+)
+
+type box struct {
+	iss  *authtest.Issuer
+	pool *x509.CertPool
+	hc   *http.Client
+	tok  map[string]string
+}
+
+var (
+	setupOnce sync.Once
+	theBox    *box
+	setupErr  error
+)
+
+func setup(t *testing.T) *box {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("runs inside the throwaway host")
+	}
+	setupOnce.Do(func() { theBox, setupErr = newBox() })
+	if setupErr != nil {
+		t.Fatal(setupErr)
+	}
+	return theBox
+}
+
+func newBox() (*box, error) {
+	b := &box{iss: authtest.NewIssuer(), tok: map[string]string{}}
+	if err := os.MkdirAll(filepath.Join(e2eDir, "v1"), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(e2eDir, "v1", "keys"), b.iss.JWKS(), 0o644); err != nil {
+		return nil, err
+	}
+	for _, c := range []struct{ file, folder, scope string }{
+		{"a.token", "a", "jobs:write"}, {"a.push_token", "a", "images:write"},
+		{"b.token", "b", "jobs:write"}, {"b.push_token", "b", "images:write"},
+	} {
+		tok := b.token("e2e", c.folder, e2eDomain, c.scope)
+		b.tok[c.file] = tok
+		if err := os.WriteFile(filepath.Join(e2eDir, c.file), []byte(tok), 0o600); err != nil {
+			return nil, err
+		}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:9999")
+	if err != nil {
+		return nil, err
+	}
+	go func() { _ = http.Serve(ln, http.FileServer(http.Dir(e2eDir))) }()
+
+	if err := waitFor(2*time.Minute, func() error { _, err := os.Stat(caddyRoot); return err }); err != nil {
+		return nil, fmt.Errorf("caddy root: %w", err)
+	}
+	pem, err := os.ReadFile(caddyRoot)
+	if err != nil {
+		return nil, err
+	}
+	b.pool = x509.NewCertPool()
+	if !b.pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("caddy root holds no certificate")
+	}
+	certs := "/etc/docker/certs.d/" + e2eDomain
+	if err := os.MkdirAll(certs, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(certs+"/ca.crt", pem, 0o644); err != nil {
+		return nil, err
+	}
+	b.hc = &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig:   &tls.Config{RootCAs: b.pool},
+			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				_, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, "127.0.0.1:"+port)
+			},
+		},
+	}
+
+	// A fresh key set under the old kid: hive caches keys, so it restarts to read this one.
+	if _, err := sh("", "systemctl", "restart", "hive"); err != nil {
+		return nil, err
+	}
+	if err := b.waitHealth(); err != nil {
+		return nil, err
+	}
+	for _, who := range []string{"a", "b"} {
+		login := exec.Command("docker", "login", e2eDomain, "-u", "hive", "--password-stdin")
+		login.Env = b.dockerEnv(who)
+		login.Stdin = strings.NewReader(b.tok[who+".push_token"])
+		if out, err := login.CombinedOutput(); err != nil {
+			return nil, fmt.Errorf("docker login %s: %v: %s", who, err, out)
+		}
+	}
+	if err := b.ensureImage("a", "a/hello:1"); err != nil {
+		return nil, err
+	}
+	return b, b.ensureHello()
+}
+
+func (b *box) token(sub, folder, aud, scope string) string {
+	return b.iss.Token(sub, folder, aud, []string{scope}, 24*time.Hour)
+}
+
+func (b *box) dockerEnv(who string) []string {
+	return append(os.Environ(), "DOCKER_CONFIG="+filepath.Join(e2eDir, "docker-"+who))
+}
+
+func (b *box) ensureImage(who, ref string) error {
+	repo, tag, _ := strings.Cut(ref, ":")
+	code, _, err := b.do("GET", "/v2/"+repo+"/manifests/"+tag, basic(b.tok[who+".push_token"]), "", "", "Accept", manifestTypes)
+	if err != nil || code == 200 {
+		return err
+	}
+	if _, err := sh("", "docker", "image", "inspect", "busybox:1"); err != nil {
+		if _, err := sh("", "docker", "pull", "busybox:1"); err != nil {
+			return err
+		}
+	}
+	full := e2eDomain + "/" + ref
+	if _, err := sh("", "docker", "tag", "busybox:1", full); err != nil {
+		return err
+	}
+	push := exec.Command("docker", "push", full)
+	push.Env = b.dockerEnv(who)
+	if out, err := push.CombinedOutput(); err != nil {
+		return fmt.Errorf("docker push %s: %v: %s", full, err, out)
+	}
+	return nil
+}
+
+func (b *box) ensureHello() error {
+	body, err := json.Marshal(job.Job{Image: "a/hello:1", Cmd: []string{"sh", "-c", hello}, Restart: true})
+	if err != nil {
+		return err
+	}
+	code, out, err := b.do("GET", "/v1/jobs", bearer(b.tok["a.token"]), "", "")
+	if err != nil {
+		return err
+	}
+	var list []job.Status
+	if code == 200 {
+		_ = json.Unmarshal([]byte(out), &list)
+	}
+	for _, s := range list {
+		if s.Name == "hello" && s.State == "running" {
+			return nil
+		}
+	}
+	code, out, err = b.do("PUT", "/v1/jobs/hello", bearer(b.tok["a.token"]), "application/json", string(body))
+	if err != nil {
+		return err
+	}
+	if code != 200 {
+		return fmt.Errorf("run hello: %d %s", code, out)
+	}
+	return nil
+}
+
+func (b *box) waitHealth() error {
+	return waitFor(time.Minute, func() error {
+		code, _, err := b.do("GET", "/health", "", "", "")
+		if err != nil {
+			return err
+		}
+		if code != 200 {
+			return fmt.Errorf("health %d", code)
+		}
+		return nil
+	})
+}
+
+const manifestTypes = "application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json"
+
+func bearer(tok string) string { return "Bearer " + tok }
+
+func basic(tok string) string {
+	r := &http.Request{Header: http.Header{}}
+	r.SetBasicAuth("hive", tok)
+	return r.Header.Get("Authorization")
+}
+
+// do sends one request to the public site; hdr holds name and value pairs.
+func (b *box) do(method, path, auth, ctype, body string, hdr ...string) (int, string, error) {
+	url := path
+	if strings.HasPrefix(path, "/") {
+		url = "https://" + e2eDomain + path
+	}
+	req, err := http.NewRequest(method, url, strings.NewReader(body))
+	if err != nil {
+		return 0, "", err
+	}
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	resp, err := b.hc.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	out, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(out), err
+}
+
+// call fails the test unless the answer has the status want.
+func (b *box) call(t *testing.T, want int, method, path, auth, body string, hdr ...string) string {
+	t.Helper()
+	ctype := ""
+	if body != "" {
+		ctype = "application/json"
+	}
+	code, out, err := b.do(method, path, auth, ctype, body, hdr...)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	if code != want {
+		t.Fatalf("%s %s: status %d, want %d: %s", method, path, code, want, out)
+	}
+	return out
+}
+
+func (b *box) run(t *testing.T, tok, name string, j job.Job) job.Status {
+	t.Helper()
+	body, err := json.Marshal(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s job.Status
+	if err := json.Unmarshal([]byte(b.call(t, 200, "PUT", "/v1/jobs/"+name, bearer(tok), string(body))), &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func (b *box) killLater(t *testing.T, name string) {
+	t.Cleanup(func() { _, _, _ = b.do("DELETE", "/v1/jobs/"+name, bearer(b.tok["a.token"]), "", "") })
+}
+
+func (b *box) status(t *testing.T, tok, name string) (job.Status, bool) {
+	t.Helper()
+	var list []job.Status
+	if err := json.Unmarshal([]byte(b.call(t, 200, "GET", "/v1/jobs", bearer(tok), "")), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list {
+		if s.Name == name {
+			return s, true
+		}
+	}
+	return job.Status{}, false
+}
+
+func (b *box) waitURL(t *testing.T, name, want string) {
+	t.Helper()
+	err := waitFor(time.Minute, func() error {
+		code, out, err := b.do("GET", "https://"+name+"."+e2eDomain+"/", "", "", "")
+		if err != nil {
+			return err
+		}
+		if code != 200 || strings.TrimSpace(out) != want {
+			return fmt.Errorf("%d %q", code, out)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("https://%s.%s/: %v", name, e2eDomain, err)
+	}
+}
+
+func (b *box) mcp(t *testing.T, tok string) *client.Client {
+	t.Helper()
+	c, err := client.NewStreamableHttpClient("https://"+e2eDomain+"/mcp",
+		transport.WithHTTPBasicClient(b.hc),
+		transport.WithHTTPHeaders(map[string]string{"Authorization": bearer(tok)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	var init mcp.InitializeRequest
+	init.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+	init.Params.ClientInfo = mcp.Implementation{Name: "hive-e2e", Version: "0"}
+	if _, err := c.Initialize(ctx, init); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func callTool(t *testing.T, c *client.Client, name string, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	var req mcp.CallToolRequest
+	req.Params.Name = name
+	req.Params.Arguments = args
+	res, err := c.CallTool(context.Background(), req)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return res
+}
+
+func toolText(t *testing.T, res *mcp.CallToolResult) string {
+	t.Helper()
+	if res.IsError {
+		t.Fatalf("tool error: %v", res.Content)
+	}
+	if len(res.Content) != 1 {
+		t.Fatalf("content: %v", res.Content)
+	}
+	text, ok := res.Content[0].(mcp.TextContent)
+	if !ok {
+		t.Fatalf("content: %T", res.Content[0])
+	}
+	return text.Text
+}
+
+func sh(dir, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		return out.String(), fmt.Errorf("%s %s: %v: %s", name, strings.Join(args, " "), err, out.String())
+	}
+	return out.String(), nil
+}
+
+func must(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	out, err := sh("", name, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(out)
+}
+
+func waitFor(d time.Duration, f func() error) error {
+	deadline := time.Now().Add(d)
+	for {
+		err := f()
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func TestBox(t *testing.T) {
+	b := setup(t)
+	a, aPush := b.tok["a.token"], b.tok["a.push_token"]
+	bTok, bPush := b.tok["b.token"], b.tok["b.push_token"]
+	helloCmd := []string{"sh", "-c", hello}
+	var layer string
+
+	t.Run("Registry/push_and_mount", func(t *testing.T) {
+		var m struct {
+			Config struct {
+				Digest string `json:"digest"`
+			} `json:"config"`
+		}
+		out := b.call(t, 200, "GET", "/v2/a/hello/manifests/1", basic(aPush), "", "Accept", manifestTypes)
+		if err := json.Unmarshal([]byte(out), &m); err != nil || m.Config.Digest == "" {
+			t.Fatalf("manifest of a/hello:1: %v: %s", err, out)
+		}
+		layer = m.Config.Digest
+		b.call(t, 201, "POST", "/v2/a/other/blobs/uploads/?mount="+layer+"&from=a/hello", basic(aPush), "")
+	})
+	t.Run("Registry/other_owner", func(t *testing.T) {
+		if layer == "" {
+			t.Skip("needs Registry/push_and_mount")
+		}
+		b.call(t, 403, "GET", "/v2/a/hello/manifests/1", basic(bPush), "")
+		b.call(t, 403, "POST", "/v2/a/hello/blobs/uploads/", basic(bPush), "")
+		b.call(t, 403, "POST", "/v2/b/x/blobs/uploads/?mount="+layer+"&from=a/hello", basic(bPush), "")
+		code, out, err := b.do("GET", "/v2/b/x/blobs/"+layer, basic(bPush), "", "")
+		if err != nil || code == 200 {
+			t.Fatalf("b reads the blob under b/x: %d %v %s", code, err, out)
+		}
+	})
+	t.Run("Registry/form_post", func(t *testing.T) {
+		code, out, err := b.do("POST", "/v2/b/x/blobs/uploads/", basic(bPush),
+			"application/x-www-form-urlencoded", "mount="+layer+"&from=a/hello")
+		if err != nil || code != 403 {
+			t.Fatalf("form post: %d %v %s", code, err, out)
+		}
+	})
+	t.Run("Registry/forwarded_header", func(t *testing.T) {
+		b.call(t, 403, "GET", "/v2/a/hello/manifests/1", basic(bPush), "",
+			"X-Forwarded-Uri", "/v2/b/x/manifests/1", "X-Forwarded-Method", "HEAD")
+	})
+	t.Run("Registry/job_token", func(t *testing.T) {
+		b.call(t, 403, "GET", "/v2/", basic(a), "")
+	})
+
+	t.Run("Jobs/run_and_url", func(t *testing.T) {
+		s := b.run(t, a, "hello", job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
+		if s.Name != "hello" || s.Owner != "a" || s.Image != "a/hello:1" {
+			t.Fatalf("status: %+v", s)
+		}
+		b.waitURL(t, "hello", "hello")
+	})
+	t.Run("Jobs/limits", func(t *testing.T) {
+		got := must(t, "docker", "inspect", "-f", "{{.HostConfig.Runtime}} {{.HostConfig.Memory}} {{.HostConfig.PidsLimit}}", "hive-hello")
+		if got != "runsc 536870912 512" {
+			t.Fatalf("limits: %q", got)
+		}
+	})
+	t.Run("Jobs/mcp_run", func(t *testing.T) {
+		b.killLater(t, "hello2")
+		c := b.mcp(t, a)
+		tools, err := c.ListTools(context.Background(), mcp.ListToolsRequest{})
+		if err != nil || len(tools.Tools) != 5 {
+			t.Fatalf("tools: %v %v", tools, err)
+		}
+		res := callTool(t, c, "job_run", map[string]any{"name": "hello2", "image": "a/hello:1", "cmd": helloCmd, "restart": true})
+		var s job.Status
+		if err := json.Unmarshal([]byte(toolText(t, res)), &s); err != nil || s.Name != "hello2" {
+			t.Fatalf("job_run: %v %+v", err, s)
+		}
+		b.waitURL(t, "hello2", "hello")
+	})
+	t.Run("Jobs/refusals", func(t *testing.T) {
+		b.call(t, 403, "GET", "/v1/jobs", bearer(aPush), "")
+		b.call(t, 401, "GET", "/v1/jobs", "", "")
+		b.call(t, 401, "GET", "/v1/jobs", bearer(b.token("e2e", "a", "other.test", "jobs:write")), "")
+	})
+	t.Run("Jobs/other_owner", func(t *testing.T) {
+		if err := b.ensureImage("b", "b/hello:1"); err != nil {
+			t.Fatal(err)
+		}
+		b.call(t, 404, "GET", "/v1/jobs/hello/logs", bearer(bTok), "")
+		b.call(t, 404, "DELETE", "/v1/jobs/hello", bearer(bTok), "")
+		body, err := json.Marshal(job.Job{Image: "b/hello:1", Cmd: helloCmd, Restart: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.call(t, 409, "PUT", "/v1/jobs/hello", bearer(bTok), string(body))
+	})
+	t.Run("Jobs/transient_and_logs", func(t *testing.T) {
+		b.killLater(t, "once")
+		b.run(t, a, "once", job.Job{Image: "a/hello:1", Cmd: []string{"sh", "-c", "echo hi; exit 3"}})
+		err := waitFor(time.Minute, func() error {
+			s, ok := b.status(t, a, "once")
+			if !ok || s.State != "exited" || s.ExitCode != 3 {
+				return fmt.Errorf("status %+v", s)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := b.call(t, 200, "GET", "/v1/jobs/once/logs?tail=10", bearer(a), ""); got != "hi\n" {
+			t.Fatalf("REST logs: %q", got)
+		}
+		res := callTool(t, b.mcp(t, a), "job_logs", map[string]any{"name": "once", "tail": 10})
+		if got := toolText(t, res); got != "hi\n" {
+			t.Fatalf("MCP logs: %q", got)
+		}
+	})
+
+	t.Run("TLS/internal_paths_not_public", func(t *testing.T) {
+		b.call(t, 404, "GET", "/internal/tls?domain=hello.hive.test", "", "")
+		b.call(t, 404, "GET", "/internal/registry", "", "")
+	})
+	t.Run("TLS/unknown_name_refused", func(t *testing.T) {
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 30 * time.Second}, "tcp", "127.0.0.1:443",
+			&tls.Config{ServerName: "nope." + e2eDomain, RootCAs: b.pool})
+		if err == nil {
+			_ = conn.Close()
+			t.Fatal("handshake for nope.hive.test succeeded")
+		}
+	})
+
+	t.Run("Restarts/hive", func(t *testing.T) {
+		b.killLater(t, "after")
+		must(t, "systemctl", "restart", "hive")
+		if err := b.waitHealth(); err != nil {
+			t.Fatal(err)
+		}
+		b.waitURL(t, "hello", "hello")
+		b.run(t, a, "after", job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
+		b.waitURL(t, "after", "hello")
+	})
+	t.Run("Restarts/registry_and_proxy", func(t *testing.T) {
+		must(t, "systemctl", "restart", "hivebox-registry", "hivebox-proxy")
+		if err := b.waitHealth(); err != nil {
+			t.Fatal(err)
+		}
+		must(t, "docker", "rmi", e2eDomain+"/a/hello:1")
+		pull := exec.Command("docker", "pull", e2eDomain+"/a/hello:1")
+		pull.Env = b.dockerEnv("a")
+		if out, err := pull.CombinedOutput(); err != nil {
+			t.Fatalf("pull after restart: %v: %s", err, out)
+		}
+		b.waitURL(t, "hello", "hello")
+	})
+}

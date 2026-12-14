@@ -16,6 +16,7 @@ test:
 
 DOCKER ?= docker
 MINSRV ?= ../minsrv
+RUN ?= .
 
 e2e-host:
 	$(DOCKER) build -t hive-e2e-host e2e/host
@@ -42,10 +43,18 @@ e2e-box: build e2e-host
 	$(DOCKER) exec -e ANSIBLE_ROLES_PATH=/src/minsrv/ansible/roles hive-e2e-host \
 	  ansible-playbook -c local -i localhost, /src/hive/e2e/box.yml
 
+test-e2e: e2e-host e2e-box
+	CGO_ENABLED=0 go test -c -o dist/e2e.test .
+	$(DOCKER) exec hive-e2e-host /src/hive/dist/e2e.test -test.v -test.timeout 30m -test.run '$(RUN)'
+	$(DOCKER) cp hive-e2e-host:/srv/data/hive/caddy/caddy/pki/authorities/local/root.crt dist/caddy-root.crt
+	curl -sf --cacert dist/caddy-root.crt \
+	  --resolve hello.hive.test:443:$$($(DOCKER) inspect -f '{{.NetworkSettings.IPAddress}}' hive-e2e-host) \
+	  https://hello.hive.test/
+
 clean:
 	rm -f dist/*
 	rmdir --ignore-fail-on-non-empty dist 2>/dev/null || true
 	$(DOCKER) rm -f -v hive-e2e-host
 	$(DOCKER) volume rm -f hive-e2e-docker
 
-.PHONY: build lint test clean e2e-host e2e-box
+.PHONY: build lint test clean e2e-host e2e-box test-e2e
