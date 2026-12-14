@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	repoName   = `([a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*)`
+	repoName   = `(.+?)`
 	digestExpr = `[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*:[0-9a-fA-F]{32,}`
 	tagExpr    = `[\w][\w.-]{0,127}`
 	uuidExpr   = `[a-zA-Z0-9=_-]+`
@@ -22,10 +22,6 @@ var registryRoute = regexp.MustCompile(`^/v2/` + repoName + `/(?:` +
 	`|manifests/(?:` + tagExpr + `|` + digestExpr + `)` +
 	`|blobs/(?:` + digestExpr + `|uploads/(?:` + uuidExpr + `)?)` +
 	`)$`)
-
-// the route is anchored on its fixed tail, so the leftmost-first match
-// captures the name as distribution's router does
-var registryName = regexp.MustCompile(`^/v2/` + repoName + `/(?:tags/|manifests/|blobs/)`)
 
 func registryVerdict(v *auth.Verifier) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,8 +73,6 @@ func registryAllows(r *http.Request, owner string) bool {
 	if u.Path == "/v2/" {
 		return true
 	}
-	if !registryRoute.MatchString(u.Path) {
-		return false
-	}
-	return auth.Owns(owner, registryName.FindStringSubmatch(u.Path)[1])
+	m := registryRoute.FindStringSubmatch(u.Path)
+	return m != nil && auth.ValidOwner(m[1]) && auth.Owns(owner, m[1])
 }

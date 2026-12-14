@@ -42,6 +42,8 @@ func TestRegistry(t *testing.T) {
 		{"base", "GET", "/v2/", "", push, 200},
 		{"manifest", "GET", "/v2/acme/team/app/manifests/v1", "", push, 200},
 		{"manifest digest", "HEAD", "/v2/acme/team/manifests/" + digest, "", push, 200},
+		{"name holding a route word", "GET", "/v2/a/blobs/b/manifests/1", "", token("a", "images:write"), 200},
+		{"name holding a route word, other owner", "GET", "/v2/a/blobs/b/manifests/1", "", push, 403},
 		{"owner itself", "GET", "/v2/acme/team/manifests/v1", "", push, 200},
 		{"blob", "GET", "/v2/acme/team/app/blobs/" + digest, "", push, 200},
 		{"upload start", "POST", "/v2/acme/team/app/blobs/uploads/", "", push, 200},
