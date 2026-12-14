@@ -32,7 +32,7 @@ main ──► api ──┬──► auth ──► authd key set
 | `job/job.go`, `job/docker.go` | `Job`, `Status`, validation, docker storage and container presets. |
 | `api/api.go`, `api/mcp.go` | Shared actions and the REST and MCP mounts. |
 | `api/registry.go`, `api/ssh.go`, `api/enter.go` | Registry verdict, certificate signing and access checks for `docker exec`. |
-| `box/` | The three systemd units, Caddyfile and sshd drop-in. The presets share the binary's network and registry constants, so minsrv copies them from the hive checkout. |
+| `box/` | The three systemd units, Caddyfile, sshd drop-in and the jobs' `resolv.conf`. The presets share the binary's network and registry constants, so minsrv copies them from the hive checkout. |
 | `go.mod`, `Makefile`, `.golangci.yml`, `.pre-commit-config.yaml` | Module `github.com/kronael/hive`, Go 1.27 with toolchain `go1.27.5`, and the build, lint, test and e2e gates. |
 | `e2e/host/`, `e2e/host.yml` | Disposable systemd host. |
 | `e2e/box.yml`, `e2e_test.go`, `e2e_ssh_test.go` | Installed-box checks `TestBox`, `TestSSH`, `TestLogs` and `TestBudget`. |
@@ -171,11 +171,11 @@ The optional SSH tunnel uses arizuko's folder egress policy
 | Server with Raft and scheduler | The local host is the placement | Cluster scheduler |
 | Client | hive | Fingerprinting, node pools |
 | Namespaces and ACL tokens | The arizuko folder in the token | A separate identity system |
-| Consul, templates, Vault | Docker DNS and env at submit from arizuko secrets | Service mesh, secret store |
+| Consul, templates, Vault | Docker DNS for Caddy's lookup of a job, public resolvers in the job's `/etc/resolv.conf` (runsc cannot reach Docker's resolver at 127.0.0.11), env at submit from arizuko secrets | Service mesh, secret store |
 | Deployments and updates | Remove the container, then start its replacement | Rolling, canary and blue-green deploys |
 | Host and CSI volumes | One docker volume per job at `/data`, kept across `job_run` | CSI and separate volume claims |
 | `alloc exec` and `alloc logs` | SSH and `job_logs` | Web UI, event stream |
-| Resources and bin packing | One memory and process preset | Per-job sizing, preemption, autoscaling |
+| Resources and bin packing | One memory, process and CPU preset | Per-job sizing, preemption, autoscaling |
 
 Source in arizuko: `ARCHITECTURE.md:298` for `ScheduleLoop` and in-process ingest.
 

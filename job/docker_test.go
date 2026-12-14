@@ -111,7 +111,8 @@ func TestContainerSpec(t *testing.T) {
 		h.LogConfig.Config["syslog-facility"] != "local3" || h.LogConfig.Config["tag"] != "hive-web" {
 		t.Errorf("log config = %+v", h.LogConfig)
 	}
-	if len(h.Mounts) != 1 || h.Mounts[0].Type != "volume" || h.Mounts[0].Source != "hive-web" || h.Mounts[0].Target != "/data" {
+	if len(h.Mounts) != 2 || h.Mounts[0].Type != "volume" || h.Mounts[0].Source != "hive-web" || h.Mounts[0].Target != "/data" ||
+		h.Mounts[1].Type != "bind" || h.Mounts[1].Source != "/etc/hive/resolv.conf" || h.Mounts[1].Target != "/etc/resolv.conf" || !h.Mounts[1].ReadOnly {
 		t.Errorf("mounts = %+v", h.Mounts)
 	}
 	if h.RestartPolicy.Name != "no" {
@@ -463,6 +464,24 @@ func TestDocker(t *testing.T) {
 		must(t, d.Kill(ctx, st))
 		if got := extra(); len(got) != 0 {
 			t.Errorf("new volumes after Kill = %v", got)
+		}
+	})
+
+	t.Run("job resolves a public name", func(t *testing.T) {
+		if _, err := net.LookupHost("example.com"); err != nil {
+			t.Skipf("host has no outbound DNS: %v", err)
+		}
+		st, err := d.Run(ctx, Job{Name: testPrefix + "dns", Owner: testOwner, Image: "acme/busybox:1",
+			Cmd: []string{"nslookup", "example.com"}})
+		must(t, err)
+		var got Status
+		waitFor(t, "exited", func() bool {
+			got, err = d.Get(ctx, st.Name)
+			return err == nil && got.State == "exited"
+		})
+		out, _ := d.Logs(ctx, got.ID, 0)
+		if got.ExitCode != 0 {
+			t.Errorf("nslookup exit %d: %s", got.ExitCode, out)
 		}
 	})
 }

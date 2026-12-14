@@ -30,6 +30,7 @@ const (
 	labelOwner  = "hive.owner"
 	runtimeArg  = "--overlay2=root:memory,size=64m"
 	dataPath    = "/data"
+	resolvPath  = "/etc/hive/resolv.conf"
 	memoryBytes = 512 << 20
 	pidsLimit   = 512
 	nanoCPUs    = 1e9
@@ -112,7 +113,10 @@ func containerSpec(j Job, cfg Config) (*container.Config, *container.HostConfig)
 			Type:   logDriver,
 			Config: map[string]string{"syslog-facility": logFacility, "tag": name},
 		},
-		Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: name, Target: dataPath}},
+		Mounts: []mount.Mount{
+			{Type: mount.TypeVolume, Source: name, Target: dataPath},
+			{Type: mount.TypeBind, Source: resolvPath, Target: "/etc/resolv.conf", ReadOnly: true},
+		},
 	}
 }
 
