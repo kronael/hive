@@ -13,9 +13,6 @@
           - --overlay2=root:memory,size=64m
           - --gvisor-marker-file=true
 
-    - name: Restart docker for the runtime registration
-      ansible.builtin.meta: flush_handlers
-
     - name: Render the house sshd config for user hive
       ansible.builtin.template:
         src: /src/minsrv/ansible/roles/common/templates/sshd_config.j2
