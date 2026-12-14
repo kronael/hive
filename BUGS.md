@@ -55,6 +55,12 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
 
 ## Resources and storage
 
+- **JOB-START-BUDGET** (MED, latency) — `start_ms_p50` measured 1155, 876,
+  777 and 844 ms against a 1000 ms budget with nested Docker in a VM and
+  gVisor systrap. The cold first run exceeds the budget. Owner decision.
+  Measured: `e2e_ssh_test.go::TestBudget`.
+  **Options:** (a) keep the startup budget, (b) change how the test measures startup.
+  **Default if nothing is decided:** (a).
 - **JOB-OWNER-QUOTA** (HIGH, design) — The box caps memory and processes per
   container (`job/docker.go:93-109`). Each owner can consume host capacity
   across multiple jobs, images and volumes. Owner decision. no test — design.
