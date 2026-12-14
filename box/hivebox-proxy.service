@@ -1,6 +1,6 @@
 [Unit]
 Description=Docker service hivebox-proxy
-After=docker.service
+After=docker.service hive.service
 Requires=docker.service
 
 [Service]

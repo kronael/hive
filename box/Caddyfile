@@ -1,4 +1,7 @@
 {
+	servers {
+		protocols h1 h2
+	}
 	on_demand_tls {
 		ask http://127.0.0.1:2020/internal/tls
 	}
@@ -31,7 +34,9 @@ http://127.0.0.1:2020 {
 		issuer {$HIVE_TLS_ISSUER:acme}
 	}
 	map {host} {job} {
-		~^([a-z0-9-]+)\. "${1}"
+		~(?i)^([a-z0-9-]+)\. "${1}"
 	}
+	@nojob vars {job} ""
+	respond @nojob 404
 	reverse_proxy hive-{job}:8080
 }
