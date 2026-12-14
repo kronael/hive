@@ -1,0 +1,261 @@
+package auth
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	jose "github.com/go-jose/go-jose/v4"
+
+	"github.com/kronael/hive/auth/authtest"
+)
+
+type fixture struct {
+	Token string          `json:"token"`
+	JWKS  json.RawMessage `json:"jwks"`
+	Iat   int64           `json:"iat"`
+}
+
+func serve(t *testing.T, jwks []byte) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(jwks)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestVerifiesArizukoToken(t *testing.T) {
+	raw, err := os.ReadFile("testdata/arizuko_token.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f fixture
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	v, err := NewVerifier(serve(t, f.JWKS), "hive.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.now = func() time.Time { return time.Unix(f.Iat+60, 0) }
+	c, err := v.Verify(context.Background(), f.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Sub != "user:cli" || c.Owner != "acme/web" || !HasScope(c.Scope, "jobs", "write") ||
+		!c.Expires.Equal(time.Unix(f.Iat+3600, 0)) {
+		t.Fatalf("caller = %+v", c)
+	}
+	other, err := NewVerifier(serve(t, f.JWKS), "other.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.now = v.now
+	if _, err := other.Verify(context.Background(), f.Token); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("another receiver: err = %v", err)
+	}
+}
+
+func TestVerifiesIssuerToken(t *testing.T) {
+	iss := authtest.NewIssuer()
+	v, err := NewVerifier(serve(t, iss.JWKS()), "hive.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := v.Verify(context.Background(), iss.Token("user:a", "a/b", "hive.test", []string{"jobs:write"}, time.Hour))
+	if err != nil || c.Owner != "a/b" {
+		t.Fatalf("caller = %+v, err = %v", c, err)
+	}
+}
+
+func TestVerifyRejects(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{
+		Key: key.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := NewVerifier(serve(t, jwks), "hive.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	valid := func() map[string]any {
+		return map[string]any{
+			"sub": "user:a", "typ": "user", "scope": []string{"jobs:write"}, "aud": "hive.test",
+			"iss": "authd", "iat": now, "nbf": now, "exp": now + 3600, "arz/folder": "acme/web",
+		}
+	}
+	sign := func(alg jose.SignatureAlgorithm, signKey any, kid string, c map[string]any) string {
+		payload, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: signKey},
+			(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		jws, err := signer.Sign(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := jws.CompactSerialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	es := func(c map[string]any) string { return sign(jose.ES256, key, "k", c) }
+	with := func(k string, val any) map[string]any {
+		c := valid()
+		if val == nil {
+			delete(c, k)
+		} else {
+			c[k] = val
+		}
+		return c
+	}
+	if _, err := v.Verify(context.Background(), es(valid())); err != nil {
+		t.Fatalf("valid token: %v", err)
+	}
+
+	invalid := map[string]string{
+		"no aud":                es(with("aud", nil)),
+		"another aud":           es(with("aud", "other.test")),
+		"HS256":                 sign(jose.HS256, make([]byte, 32), "k", valid()),
+		"alg none":              "eyJhbGciOiJub25lIiwia2lkIjoiayJ9." + "e30" + ".",
+		"wrong iss":             es(with("iss", "evil")),
+		"no exp":                es(with("exp", nil)),
+		"no nbf":                es(with("nbf", nil)),
+		"no iat":                es(with("iat", nil)),
+		"expired":               es(with("exp", now-3600)),
+		"unknown typ":           es(with("typ", "admin")),
+		"downscoped no parent":  es(with("typ", "downscoped")),
+		"unknown kid":           sign(jose.ES256, key, "other", valid()),
+		"not a token":           "x",
+		"signed by another key": mustOtherKey(t, sign, valid()),
+	}
+	for name, token := range invalid {
+		t.Run(name, func(t *testing.T) {
+			if _, err := v.Verify(context.Background(), token); !errors.Is(err, ErrInvalid) {
+				t.Fatalf("err = %v, want ErrInvalid", err)
+			}
+		})
+	}
+
+	noOwner := map[string]map[string]any{
+		"no folder":      with("arz/folder", nil),
+		"empty folder":   with("arz/folder", ""),
+		"upper case":     with("arz/folder", "A"),
+		"space":          with("arz/folder", "a b"),
+		"semicolon":      with("arz/folder", "a;b"),
+		"dot dot path":   with("arz/folder", "a/../b"),
+		"double dot":     with("arz/folder", "a..b"),
+		"trailing slash": with("arz/folder", "a/"),
+		"leading dash":   with("arz/folder", "-a"),
+	}
+	for name, c := range noOwner {
+		t.Run(name, func(t *testing.T) {
+			if _, err := v.Verify(context.Background(), es(c)); !errors.Is(err, ErrNoOwner) {
+				t.Fatalf("err = %v, want ErrNoOwner", err)
+			}
+		})
+	}
+
+	downscoped := with("typ", "downscoped")
+	downscoped["parent_jti"] = "p"
+	if _, err := v.Verify(context.Background(), es(downscoped)); err != nil {
+		t.Fatalf("downscoped with parent: %v", err)
+	}
+}
+
+func mustOtherKey(t *testing.T, sign func(jose.SignatureAlgorithm, any, string, map[string]any) string, c map[string]any) string {
+	t.Helper()
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sign(jose.ES256, other, "k", c)
+}
+
+func TestValidOwner(t *testing.T) {
+	for _, s := range []string{"a", "a/b", "a.b", "a__b", "a--b", "localhost"} {
+		if !ValidOwner(s) {
+			t.Errorf("ValidOwner(%q) = false", s)
+		}
+	}
+	for _, s := range []string{"", "A", "a b", "a;b", "a/../b", "a..b", "a/", "-a"} {
+		if ValidOwner(s) {
+			t.Errorf("ValidOwner(%q) = true", s)
+		}
+	}
+}
+
+func TestOwns(t *testing.T) {
+	cases := []struct {
+		owner, target string
+		want          bool
+	}{
+		{"a", "a", true},
+		{"a", "a/b", true},
+		{"a", "ab", false},
+		{"a/b", "a", false},
+		{"", "a", false},
+		{"a", "", false},
+		{"", "", false},
+	}
+	for _, c := range cases {
+		if got := Owns(c.owner, c.target); got != c.want {
+			t.Errorf("Owns(%q, %q) = %v", c.owner, c.target, got)
+		}
+	}
+}
+
+func TestHasScope(t *testing.T) {
+	cases := []struct {
+		scope []string
+		want  bool
+	}{
+		{[]string{"jobs:write"}, true},
+		{[]string{"jobs:*"}, true},
+		{[]string{"images:write"}, false},
+		{[]string{"*"}, false},
+		{[]string{"*:*"}, false},
+		{nil, false},
+	}
+	for _, c := range cases {
+		if got := HasScope(c.scope, "jobs", "write"); got != c.want {
+			t.Errorf("HasScope(%v) = %v", c.scope, got)
+		}
+	}
+}
+
+func TestJWKSURL(t *testing.T) {
+	for _, u := range []string{"https://example.com/v1/keys", "http://127.0.0.1:9999/v1/keys", "http://localhost:9999/v1/keys"} {
+		if _, err := NewVerifier(u, "hive.test"); err != nil {
+			t.Errorf("NewVerifier(%q): %v", u, err)
+		}
+	}
+	for _, u := range []string{"http://example.com/v1/keys", "ftp://localhost/keys", "://"} {
+		if _, err := NewVerifier(u, "hive.test"); err == nil {
+			t.Errorf("NewVerifier(%q): no error", u)
+		}
+	}
+	if _, err := NewVerifier("https://example.com/v1/keys", ""); err == nil {
+		t.Error("empty audience accepted")
+	}
+}

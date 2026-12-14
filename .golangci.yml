@@ -1,0 +1,12 @@
+version: '2'
+linters:
+  enable:
+    - nilerr
+  settings:
+    errcheck:
+      check-blank: false
+      check-type-assertions: false
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [errcheck]

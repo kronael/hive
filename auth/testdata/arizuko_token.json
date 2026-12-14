@@ -1,0 +1,17 @@
+{
+  "iat": 1797210695,
+  "jwks": {
+    "keys": [
+      {
+        "use": "sig",
+        "kty": "EC",
+        "kid": "hive-fixture",
+        "crv": "P-256",
+        "alg": "ES256",
+        "x": "9wupNR2XvBq78Es9MVrldeVU7bWrSaT48D2rXah9AqI",
+        "y": "c35wNXkZb7pm7zxkI09rSOhn7YeuoRVepPrgEs6d7aY"
+      }
+    ]
+  },
+  "token": "eyJhbGciOiJFUzI1NiIsImtpZCI6ImhpdmUtZml4dHVyZSIsInR5cCI6IkpXVCJ9.eyJhcnovZm9sZGVyIjoiYWNtZS93ZWIiLCJhdWQiOiJoaXZlLnRlc3QiLCJleHAiOjE3OTcyMTQyOTUsImlhdCI6MTc5NzIxMDY5NSwiaXNzIjoiYXV0aGQiLCJqdGkiOiI4UUhMYlJjN2RwaE1HYUdYcFRCd0dnIiwibmJmIjoxNzk3MjEwNjk1LCJzY29wZSI6WyJqb2JzOndyaXRlIl0sInN1YiI6InVzZXI6Y2xpIiwidHlwIjoidXNlciJ9.DXWDGggEYPPETLuhdXe6B6OOzejGtr7gLKoy64AdsG4Zb6VOxBAGwwTQpGhCrSagVW5NY09itH-VuGnLoaiROA"
+}
