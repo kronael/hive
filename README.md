@@ -1,89 +1,86 @@
 # hive
 
-hive is a very minimal Nomad for arizuko.
+hive runs containers for arizuko folders on one server.
 
 ## Glossary
 
+- **Folder** — an arizuko group path. The folder named in a token is its **owner**.
+- **Token** — a signed credential for one hive domain and a set of actions.
+- **Box** — the hive, Caddy and registry services. **D** is their public domain.
 - **Job** — one named container with a data volume at `/data`.
-- **Owner** — the arizuko folder named in a token.
-- **Box** — the hive, Caddy and registry services on one server.
 
 ## What it gives you
 
 - Run, replace, list, log and delete jobs over REST or MCP.
-- Push an image to the box's registry under your owner path.
+- Push images with one repository component directly below the owner. For owner `acme`, use `acme/hello:1`.
 - Serve a job over HTTPS at its own hostname. The job listens on port 8080.
 - Enter a job over SSH with a short-lived certificate.
 
-## What it does not give you
-
-- Jobs share a network and have open egress. `HIVE-SHARED-NETWORK`
-- Killing a job frees its name and leaves its browser origin. `HIVE-NAME-REUSE`
-- The box trusts one issuer. `AUTH-ONE-ISSUER`
-- Folder names must fit registry paths. `AUTH-REGISTRY-PATH`
-- Tokens expire or require key rotation. `AUTH-TOKEN-REVOCATION`
-- Folders can inherit tokens. `AUTH-INHERITED-TOKENS`
-- Owners share host capacity. `JOB-OWNER-QUOTA`
-- The operator manages retained resources. `JOB-RETAINED-RESOURCES`
-- A Docker restart ends transient jobs. `JOB-TRANSIENT-RESTART`
-- Cold starts can exceed the budget. `JOB-START-BUDGET`
-- Job volumes need separate backups. `JOB-DATA-BACKUP`
-- Root writes live in memory up to 64 MB. `JOB-EPHEMERAL-ROOT`
-- Docker removes anonymous volumes on a best-effort basis. `JOB-ANONYMOUS-VOLUMES`
-- SSH sessions can outlive certificates. `SSH-SESSION-EXPIRY`
-- SSH needs `sh` in the image. `SSH-IMAGE-SHELL`
+See [BUGS.md](BUGS.md) for limits on isolation, credentials, resources and SSH.
 
 ## Set up the box
 
-Point DNS for the hive domain and its wildcard at a fresh Debian server. Allow TCP
-22, 80 and 443 inbound and HTTPS to authd's key set. Reserve 80 and 443 for Caddy.
+Use Debian 13, minsrv with gVisor in `common` and the `hive` role, and arizuko
+with `token issue bearer --aud` and the Go receiver checks in L481.
+Use Go 1.27.5 and Ansible on the controller. [Publish authd's key set](arizuko/README.md#publish-the-key-set).
+
+Point DNS for `hive.example.com` and `*.hive.example.com` at the server.
+Allow TCP 22, 80 and 443 inbound. Reserve 80 and 443 for Caddy.
+Allow outbound access to Debian mirrors, the [gVisor apt repository and signing key](ARCHITECTURE.md#each-service-in-the-box-has-one-job),
+Docker Hub for `caddy:2` and `registry:3`, Let's Encrypt and authd's key set.
+Allow DNS and the [jobs' egress](BUGS.md#network-and-name-ownership).
+
+Run `dpkg --print-architecture` on the server. Use its result for the build
+and image platform, such as `amd64` or `arm64`. In the hive checkout, run
 
 ```sh
-# In the controller's hive checkout, for the server's architecture.
-make build
+GOOS=linux GOARCH=amd64 make build
 ```
 
-Use full Ansible and minsrv's inventory, SSH keys and `ansible/files/deploy` helper.
-Set the server to UTC with `hwclock` and set `ansible/host_vars/hive.example.com/vars`.
+Follow minsrv's **Quick Start** for the operator login, SSH keys, deploy helper
+and inventory. In `ansible/host_vars/hive.example.com/vars`, set `security`,
+`users`, `production_users` and `repos` as directed there. Add the settings below.
+Set `hive_src` to the absolute path of the controller's hive checkout.
+
 ```yaml
 server: hive
-hostname: hive.example.com
-hive_src: /srv/app/hive
+hive_src: /path/to/hive
 hive_domain: hive.example.com
 hive_jwks_url: https://arizuko.example.com/v1/keys
-hive_tls_issuer: acme
 gvisor_channel: "20261012"
 runsc_args: [--directfs=false, "--overlay2=root:memory,size=64m", --gvisor-marker-file=true]
 allowed_users: [hive] # Keep the host's other allowed users.
-delete_logs_after_days: 0
 ```
 
-Add the host's play to `ansible/playbooks.yml`.
+Add the play to `ansible/playbooks.yml`.
+
 ```yaml
 - hosts: hive.example.com
-  any_errors_fatal: true
-  max_fail_percentage: 0
-  gather_facts: yes
-  roles:
-    - {role: common, tags: [common]}
-    - {role: rsyslog, tags: [rsyslog]}
-    - {role: hive, tags: [hive]}
+  roles: [common, rsyslog, hive]
 ```
 
 ```sh
-# From the minsrv checkout, with root privileges on the server.
-ansible-playbook ansible/playbooks.yml -i ansible/hosts -l hive.example.com
+make hosts
+ansible-playbook ansible/playbooks.yml -i ansible/hosts -l hive.example.com -u "$operator"
+curl --fail-with-body -sS https://hive.example.com/health
 ```
 
-Set up the connector, tokens and package with the [arizuko guide](arizuko/README.md).
+For agent access, [install the package and connector](arizuko/README.md#install-the-package).
 
 ## Run the first job
 
-Set `D` to the hive domain and `owner` to your folder. Use `HIVE_PUSH_TOKEN`
-with `images:write` and `HIVE_TOKEN` with `jobs:write` for that domain and folder.
+On the arizuko host, set `instance` to the instance name and `owner` to an
+existing folder. Mint both tokens as the instance operator. Use their values in
+the shell with Docker, `jq` and `curl`.
 
 ```sh
-docker pull busybox:1
+D=hive.example.com
+HIVE_TOKEN=$(arizuko token -i "$instance" issue bearer "$owner" --aud "$D" --scope jobs:write --ttl 1h |
+    sed -n 's/^token: *//p')
+HIVE_PUSH_TOKEN=$(arizuko token -i "$instance" issue bearer "$owner" --aud "$D" --scope images:write --ttl 1h |
+    sed -n 's/^token: *//p')
+: "${HIVE_TOKEN:?job token required}" "${HIVE_PUSH_TOKEN:?push token required}"
+docker pull --platform linux/amd64 busybox:1 # Use the server's platform.
 docker tag busybox:1 "$D/$owner/hello:1"
 (
     set -eu
@@ -95,38 +92,35 @@ docker tag busybox:1 "$D/$owner/hello:1"
 )
 jq -n --arg image "$owner/hello:1" '{image: $image, restart: true,
     cmd: ["sh", "-c", "echo hello >/data/index.html; exec httpd -f -p 8080 -h /data"]}' |
-    curl -fsS -X PUT -H "Authorization: Bearer $HIVE_TOKEN" \
+    curl --fail-with-body -sS -X PUT -H "Authorization: Bearer $HIVE_TOKEN" \
         -H 'Content-Type: application/json' --data-binary @- "https://$D/v1/jobs/hello"
-curl -fsS -w 'HTTP %{http_code}\n' "https://hello.$D/"
+curl --fail-with-body -sS --retry 5 "https://hello.$D/"
 ```
 
-## Enter hello over SSH
+The last request prints `hello`. [Enter the job over SSH](arizuko/README.md#enter-hello-over-ssh).
 
-```sh
-mkdir -p -m 700 "$HOME/.ssh"
-test -f "$HOME/.ssh/hive" || ssh-keygen -t ed25519 -f "$HOME/.ssh/hive"
-cert=$(jq -n --rawfile key "$HOME/.ssh/hive.pub" '{public_key: $key}' |
-    curl -fsS -H "Authorization: Bearer $HIVE_TOKEN" \
-        -H 'Content-Type: application/json' --data-binary @- "https://$D/v1/ssh_certs")
-printf '%s\n' "$cert" | jq -er .certificate > "$HOME/.ssh/hive-cert.pub"
-printf '%s\n' "$cert" | jq -er .known_host > "$HOME/.ssh/hive-known-host"
-ssh -F none -i "$HOME/.ssh/hive" -o IdentitiesOnly=yes \
-    -o CertificateFile="$HOME/.ssh/hive-cert.pub" \
-    -o UserKnownHostsFile="$HOME/.ssh/hive-known-host" \
-    -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes \
-    "hive@$D" hello hostname
-```
+## Upgrade
+
+Rebuild for the server and rerun the play. A binary change restarts hive.
+An environment change restarts hive and Caddy. Changes to unit files, other
+box files or the Docker runtime configuration have [their own restart rules](ARCHITECTURE.md#upgrade-restarts).
+
+## Backup and restore
+
+Pause submissions and stop writers. Back up `/srv/key/hive`, `/srv/data/hive`
+and each job volume. [Preserve ownership and restore the jobs](ARCHITECTURE.md#restore-the-box).
 
 ## Revoke tokens signed by one key
 
-Use [authd's signing key rotation procedure](https://github.com/kronael/arizuko/blob/6f5097425d20251411edad18abe0ea977dad37e5/authd/README.md#keys-mints-and-logins).
-Set `old_kid` to the retired key ID and `HIVE_JWKS_URL` to the key set URL on the box.
-The key stays published for up to one hour. The restart makes hive reject tokens signed by that key.
+Rotate the key using [authd's procedure](https://github.com/kronael/arizuko/blob/6f5097425d20251411edad18abe0ea977dad37e5/authd/README.md#keys-mints-and-logins).
+Set `old_kid` to the retired key ID and `HIVE_JWKS_URL` to the key set URL.
+On the box, restart hive once the key leaves the set, up to one hour after
+rotation. This clears the cache and invalidates every token signed by that key.
 
 ```sh
 jwks=$(curl -fsS "$HIVE_JWKS_URL") &&
     printf '%s\n' "$jwks" | jq -e --arg kid "${old_kid:?}" '.keys | type == "array" and all(.kid != $kid)' &&
-    systemctl restart hive
+    sudo systemctl restart hive
 ```
 
 ## Commands
@@ -134,16 +128,21 @@ jwks=$(curl -fsS "$HIVE_JWKS_URL") &&
 | Target | Effect |
 |---|---|
 | `build` | Build `dist/hive`. |
-| `lint` | Run formatting and Go lint checks. |
+| `lint` | Check formatting and run Go lint checks. |
 | `test` | Run short tests with the race detector. |
-| `e2e-host` | Start the privileged test host in a disposable VM. |
-| `e2e-box` | Install the box in the test host. |
-| `test-e2e` | Run the end-to-end tests in the test host. |
-| `clean` | Remove build outputs, the test host and its Docker volume. |
+| `e2e-host` | Start the privileged test container. Run it inside a disposable VM. |
+| `e2e-box` | Install the box in the test container. |
+| `test-e2e` | Test the installed box. Set `RUN` to select tests. |
+| `clean` | Remove build outputs, the test container and its Docker volume. |
+
+For e2e, point `MINSRV` to a checkout with the required roles. It defaults to
+`../minsrv`. Set `DOCKER` to the Docker command if it differs from `docker`.
 
 ## How to read this
 
 | File | Question |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Where do components live and how do requests flow? |
+| [arizuko/README.md](arizuko/README.md) | How does an arizuko folder use hive? |
 | [BUGS.md](BUGS.md) | What limits and decisions are open? |
+| [AGENTS.md](AGENTS.md) | What rules apply when editing hive? |

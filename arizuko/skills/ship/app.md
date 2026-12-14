@@ -2,12 +2,14 @@
 
 ## Develop
 
-Use a Linux base image for the hive host's architecture. Bind the HTTP
-server to `0.0.0.0:8080`. Store persistent files in `/data`. A new volume
-is root-owned unless the image prepares `/data` with the app user's ownership.
-Each job has 512 MiB of memory and a 64 MB limit on root filesystem writes.
-Include `sh` in the image for SSH. Package the server and its files as a tar
-layer. Use `tar -tf` to check that the paths are relative to the image root.
+Ask the operator for the hive host's Linux platform, such as `linux/arm64`.
+Use a base image for that platform. Bind the HTTP server to `0.0.0.0:8080`.
+Store persistent files in `/data`. A new volume is root-owned unless the image
+sets the app user's ownership on `/data`.
+Each job has 1 CPU, 512 MiB of memory and a 64 MB limit on root filesystem writes.
+Include `sh` in the image for SSH. Use IP addresses for direct connections
+to sibling jobs. Pack the server and its files into a tar layer. Use `tar -tf`
+to check that the paths are relative to the image root.
 
 ## Test
 
@@ -16,16 +18,16 @@ Run the app with its production command. Check the HTTP response on port
 
 ## Deploy
 
-Create `~/.ssh/` if needed. Create a key once with
+Use `ssh`, `ssh-keygen` and `socat` in the guest. Create `~/.ssh/` if needed.
+Create a key once with
 `ssh-keygen -t ed25519 -f ~/.ssh/hive`. Call `hive_ssh_cert` with the contents
 of `~/.ssh/hive.pub` as `public_key`. Write the returned `certificate` to
 `~/.ssh/hive-cert.pub` and `known_host` to `~/.ssh/hive-known-host`, each with a
 final newline. The first field of `known_host` is the hive domain `D`.
 
 Set `base` to the base image reference, `layer` to the tar path, and `image`
-to a tagged path under your folder, such as `acme/web/app:1`. For a multi-arch
-base, pass the hive host's platform to `crane append`. The command below uses
-`linux/amd64`.
+to one tagged repository directly below your folder, such as `acme/app:1`
+for folder `acme`. Set `platform` to the Linux platform from the operator.
 
 ```sh
 (
@@ -37,7 +39,7 @@ base, pass the hive host's platform to `crane append`. The command below uses
     trap 'rm -f -- "$DOCKER_CONFIG/config.json"; rmdir -- "$DOCKER_CONFIG"' EXIT
     trap 'exit 1' HUP INT TERM
     printf '%s\n' "$HIVE_PUSH_TOKEN" | crane auth login "$D" -u hive --password-stdin
-    crane append --platform linux/amd64 --base "$base" \
+    crane append --platform "${platform:?hive host platform required}" --base "$base" \
         --new_layer "$layer" --new_tag "$D/$image"
 )
 ```

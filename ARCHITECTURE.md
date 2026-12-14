@@ -1,7 +1,6 @@
 # hive architecture
 
-Where does each component live, and how do requests flow through it?
-See [README.md](README.md) for setup and [BUGS.md](BUGS.md) for limits.
+See [setup](README.md) and [operating limits](BUGS.md).
 
 ## The box runs on one server
 
@@ -14,7 +13,7 @@ authd keys ─► hive under systemd ─► dockerd ─► jobs under runsc
 SSH client ─► sshd ─► hive enter <owner> ─► docker exec ─► job
 ```
 
-`D` is the configured hive domain. Caddy joins the job and registry networks.
+Caddy joins the job and registry networks.
 The [registry unit](box/hivebox-registry.service) exposes host pulls on loopback
 and installs a `DOCKER-USER` drop rule for forwarded traffic at startup.
 
@@ -34,16 +33,11 @@ main ──► api ──┬──► auth ──► authd key set
 | `api/registry.go`, `api/ssh.go`, `api/enter.go` | Registry verdict, certificate signing and access checks for `docker exec`. |
 | `box/` | The three systemd units, Caddyfile, sshd drop-in and the jobs' `resolv.conf`. The presets share the binary's network and registry constants, so minsrv copies them from the hive checkout. |
 | `go.mod`, `Makefile`, `.golangci.yml`, `.pre-commit-config.yaml` | Module `github.com/kronael/hive`, Go 1.27 with toolchain `go1.27.5`, and the build, lint, test and e2e gates. |
-| `e2e/host/`, `e2e/host.yml` | Disposable systemd host. |
-| `e2e/box.yml`, `e2e_test.go`, `e2e_ssh_test.go` | Installed-box checks `TestBox`, `TestSSH`, `TestLogs` and `TestBudget`. |
+| `e2e/`, `e2e_test.go`, `e2e_ssh_test.go` | Disposable systemd host, box install and checks `TestBox`, `TestSSH`, `TestLogs` and `TestBudget`. |
 | `arizuko/` | Package manifest, installer, connector, operator guide and `ship` skill for webs, hubs and apps. The installer pins `crane` v0.22.1. The package and API live in the same repository. |
 
-minsrv's `common` role registers gVisor and enables sshd drop-ins. Its `hive`
-role installs the box.
-
-The `docker/docker` v27.5.1 client negotiates the API version with dockerd
-(`job/docker.go:51`). The verifier uses go-jose and fetches the key set on a
-key miss, at most once per 10 seconds.
+The `docker/docker` v27.5.1 client negotiates the API version in `job.NewDocker`.
+The go-jose verifier fetches the key set on a miss, at most once per 10 seconds.
 
 ## docker stores jobs and name claims
 
@@ -51,28 +45,25 @@ key miss, at most once per 10 seconds.
 |---|---|---|
 | Job and state | docker container `hive-<name>` with matching `hive.job` and valid `hive.owner` labels | API, Caddy's `ask` check, `hive enter` |
 | Name claim and job files | docker volume `hive-<name>` with a `hive.owner` label, mounted at `/data` | `job_run` and `job_kill` for the claim, the job for its files |
-| Image repositories and blobs | Registry [data mount](box/hivebox-registry.service#L20) | Push and pull clients, dockerd. docker keeps its pulled images separately. |
-| TLS certificates | Caddy's [data mount](box/hivebox-proxy.service#L21) | Caddy |
+| Image repositories and blobs | Registry [data mount](box/hivebox-registry.service) | Push and pull clients, dockerd. docker keeps its pulled images separately. |
+| TLS certificates | Caddy's [data mount](box/hivebox-proxy.service) | Caddy |
 | Bearer signing keys | authd, via the public key set at `GET /v1/keys` | hive's verifier |
 | SSH CA and host keys | Ed25519 CA key on disk, owned by `hive` with mode `0600`. The [hive unit](box/hive.service) names the CA key and server host public key. | hive signs user certificates and returns the host public key. sshd reads the CA public key. |
 
 hive reads job state from docker on each request. Job names are DNS labels
-of up to 58 characters. Images use a tag or SHA-256 digest in the owner's
-repository subtree. Results omit submitted `env`.
+of up to 58 characters. Images use a tag or SHA-256 digest. `auth.OwnsRepo`
+requires one repository component directly below the exact owner. For owner
+`acme/web`, use `acme/web/app:1`. Results omit submitted `env`.
 
 `job_run` drains the pull before replacing the container and keeps its volume.
 A mutex serializes run and kill. `job_kill` removes the container before
 removing the volume and releasing the name.
 
-Each job runs under `runsc` with 512 MiB RAM, zero swap, a 512-process limit,
-all capabilities dropped and `no-new-privileges`. hive checks overlay and
-limit support at startup. `restart: true` selects `unless-stopped` and false selects `no`.
-Its caller sets the deadline, polls for exit and removes the job when done.
-
-`TestBudget` caps hive at 20 MiB `VmRSS` and 50 ms CPU over 60 idle
-seconds. It caps main-process `VmRSS` for hive, Caddy and registry at 130 MiB total
-and cached-image startup at 1.0 s p50. In the 2026-12-13 planning VM, the drop in
-`MemAvailable` from `/proc/meminfo` over batches of ten idle whoami jobs was about 20 MB per job.
+Each job runs under `runsc` with 1 CPU, 512 MiB RAM, zero swap, a 512-process
+limit, all capabilities dropped and `no-new-privileges`. `containerSpec`
+disables Docker image health checks. hive checks overlay and limit support
+at startup. `restart: true` selects `unless-stopped` and false selects `no`.
+The caller sets the deadline, polls for exit and removes the job when done.
 
 ## Caddy sends control requests to the socket
 
@@ -97,18 +88,23 @@ Client ─► Caddy ─┬─► control ─► shared gate ─► action ─►
 authorization applies to the inspected container even during replacement.
 
 `POST /mcp` uses stateless streamable HTTP. Tools return REST bodies as text
-or `ok` for 204. Gate failures keep their HTTP status and action failures
-return MCP errors. Mutations log `sub`, `owner`, `action`, any job and the run's `image_id`.
+or `ok` for 204. The bearer gate runs first. With valid credentials, other methods
+get 405 `POST only`. Action failures return MCP errors with the status and text below.
+Successful mutations use the action as the log message and include `sub` and `owner`.
+Job mutations log `job`, runs log `image_id`, and `ssh_cert` logs the certificate
+`serial` and the public key's SHA-256 `fingerprint`.
 
 REST errors use `{"error":"<text>"}`. Invalid input or an unknown JSON field
 gets 400, invalid tokens get 401, and a missing owner, missing scope or image
 outside the caller's path gets 403. Foreign and missing jobs share a 404.
-A held name gets 409. Other failures return 500 `internal error` and log the cause.
+A held name gets 409. Docker pull failures return 400, and create or start
+failures return 500. Both include Docker's error text. Other action failures
+return 500 `internal error` and log the cause in `failure`.
 
 `GET /health` is public. TLS approval requires a valid hostname and an
 existing job. The registry gate checks canonical repository paths and every
 blob mount `from`. It refuses the catalog and form bodies on POST, PUT and
-PATCH (`api/registry.go:59-83`). The internal routes stay on the socket.
+PATCH (`registryAllows`). The internal routes stay on the socket.
 
 ## An authd token names one hive and one folder
 
@@ -127,15 +123,13 @@ A downscoped token needs `parent_jti`. proxyd routes the key request to authd.
 The `arz/folder` claim names the owner and must match Distribution's repository
 path grammar. Scopes accept `resource:verb` and `resource:*`. The owner can list,
 log, kill and enter jobs in its subtree, using `/` boundaries. Running a job
-requires an image in that subtree and a name claim from the exact owner.
+requires an image and a name claim from the exact owner.
 
-proxyd uses the verified bearer subject for login. Hive tokens require the
-arizuko L481 proposal at `0e0d12dab4a6f3ef00537fe2145a25882c636b20`, which
-adds `--aud` to bearer minting and rejects non-empty `aud` in Go receivers.
+proxyd uses the verified bearer subject for login. Use the arizuko CLI with
+`--aud` and Go receivers that reject tokens with an audience. See arizuko L481.
 
-Unqualified arizuko citations in this file refer to `6f5097425d20251411edad18abe0ea977dad37e5`.
-See `authd/http.go:123`, `auth/jwks.go:94-172`, `auth/es256.go:39-57`,
-`auth/scope.go:26-29`, `groupfolder/folder.go:25-42` and `proxyd/main.go:864`.
+Sources in arizuko: `authd/http.go`, `auth/jwks.go`, `auth/es256.go`,
+`auth/scope.go`, `groupfolder/folder.go` and `proxyd/main.go`.
 [Distribution path grammar](https://github.com/distribution/reference/blob/v0.6.0/regexp.go).
 
 ## sshd admits a certificate and forces one command
@@ -147,7 +141,7 @@ Agent ─► optional egress tunnel ─► sshd as hive ─► hive enter <owner
 hive enter ─► validate owner ─► inspect job ─► check subtree ─► docker exec
 ```
 
-The certificate names principal `hive` and uses the caller's `sub` as key ID.
+The certificate names principal `hive` and uses `<sub> <owner>` as the key ID.
 It lasts 10 minutes or until the bearer expires, whichever comes first. It sets
 the critical forced command `hive enter <owner>` and the sole
 extension `permit-pty`. The agent pins the host key returned over TLS.
@@ -157,27 +151,28 @@ The owner grammar keeps the forced command's argument literal. `hive enter`
 rechecks owner and job, then calls `docker exec` by ID for `sh` or `sh -c <command>`.
 A foreign or missing job gives `no such job` and exit 1.
 
-The optional SSH tunnel uses arizuko's folder egress policy
-(`groupfolder/folder.go:71-86`, `egress/proxy.go:204-222`).
+The optional SSH tunnel uses arizuko's folder egress policy in `egress/proxy.go`.
 
 ## A Nomad job becomes one container
 
 | Nomad | hive | Scope left out |
 |---|---|---|
-| Job, task group, task | One container per job. Related jobs share the docker network. | Task groups |
+| Job, task group, task | One container per job. | Task groups |
 | Service and batch | The `restart` flag. For periodic work, arizuko's `ScheduleLoop` starts an agent turn that calls `job_run`. | `system`, `sysbatch`, periodic and parameterized jobs |
 | Allocation | One container on the server | Placement, rescheduling, evaluations |
 | Task driver | docker with `runsc` | `exec`, `java`, `raw_exec`, driver interface |
 | Server with Raft and scheduler | The local host is the placement | Cluster scheduler |
 | Client | hive | Fingerprinting, node pools |
 | Namespaces and ACL tokens | The arizuko folder in the token | A separate identity system |
-| Consul, templates, Vault | Docker DNS for Caddy's lookup of a job, public resolvers in the job's `/etc/resolv.conf` (runsc cannot reach Docker's resolver at 127.0.0.11), env at submit from arizuko secrets | Service mesh, secret store |
+| Consul, templates, Vault | Docker DNS for Caddy's job lookup, env at submit from arizuko secrets | Service mesh, secret store |
 | Deployments and updates | Remove the container, then start its replacement | Rolling, canary and blue-green deploys |
 | Host and CSI volumes | One docker volume per job at `/data`, kept across `job_run` | CSI and separate volume claims |
 | `alloc exec` and `alloc logs` | SSH and `job_logs` | Web UI, event stream |
 | Resources and bin packing | One memory, process and CPU preset | Per-job sizing, preemption, autoscaling |
 
-Source in arizuko: `ARCHITECTURE.md:298` for `ScheduleLoop` and in-process ingest.
+Jobs share a Docker network and reach each other's ports by IP. Jobs use the
+public resolvers in `box/resolv.conf` because runsc cannot reach Docker's
+resolver at `127.0.0.11`. Caddy still resolves job names via Docker DNS.
 
 ## Each service in the box has one job
 
@@ -192,38 +187,55 @@ Source in arizuko: `ARCHITECTURE.md:298` for `ScheduleLoop` and in-process inges
 | Supervise box processes | systemd | Supervises dockerd, hive, Caddy and registry. | Bind mounts keep Caddy and registry data across container replacement. |
 | File logs | docker `syslog`, facility `local3`, tag `hive-<name>` | rsyslog files the stream under `/srv/log/<host>/<program>/`. `docker logs` reads it back. | Lines containing `ERROR`, `rror`, `xception`, `WARN`, `arning`, `raceback` or `raise` also go to the host's `errors/` file. The role keeps the files indefinitely by default. |
 
-`runsc_args` defaults to `[]`. The operator must include
-`--overlay2=root:memory,size=64m` for hive. To share the registration with
-arizuko, use exactly `--directfs=false`, `--overlay2=root:memory,size=64m` and
-`--gvisor-marker-file=true` (`runed/gvisorhost.go:93-97`).
-
-Sources in minsrv at `2b41f5a2fea4363def8fc2d9f389086285cc97c8`.
-`README.md:3,8,17-21` and, under `ansible/`, `roles/common/defaults/main.yml:25-28`,
-`roles/hive/tasks/main.yml:25-28`, `roles/docker-service/templates/service.j2`,
-`roles/rsyslog/templates/services.conf.j2:54-67` and `roles/rsyslog/defaults/main.yml:3`.
+minsrv fetches the gVisor signing key from `https://gvisor.dev/archive.key`
+and runsc from `https://storage.googleapis.com/gvisor/releases`. The [setup](README.md#set-up-the-box)
+matches arizuko's `runed/gvisorhost.go`. See minsrv's `ansible/roles/common/tasks/gvisor.yml`
+and `ansible/roles/hive/tasks/main.yml`.
 [Let's Encrypt rate limits](https://letsencrypt.org/docs/rate-limits/#new-certificates-per-registered-domain).
+
+## Upgrade restarts
+
+A changed unit file restarts that unit. The resolver file restarts hive and the
+Caddyfile restarts Caddy. A changed SSH drop-in reloads sshd. Changes to Docker's
+daemon configuration restart Docker and can interrupt jobs. Restarting hive alone
+leaves jobs running.
+
+## Restore the box
+
+Follow [Backup and restore](README.md#backup-and-restore). Stop the three box
+units and stop jobs without killing them through hive. Save job submissions
+and inspect each volume with `docker volume inspect`. Save its contents from
+`Mountpoint` along with the name and `hive.owner` label.
+
+Restore the CA and Caddy and registry files with their permissions and
+ownership before starting the box. Make the CA key readable by the hive user
+on the target. Recreate each volume with
+`docker volume create --label "hive.owner=$owner" "hive-$job"` and restore its
+contents and permissions. Rerun the play, submit each saved job and check
+its data and HTTPS endpoint. Fetch a new SSH host key line if the host key changes.
 
 ## Platform choice
 
-The chosen platform is Docker with a thin hive deployed by minsrv. On one
-server it shares the dockerd that arizuko already uses.
-
-| Platform | Added RAM (basis varies) | gVisor | Proxy and TLS | Exec and SSH | Several servers | hive Go estimate | Alongside arizuko |
+| Platform | Added RAM (basis varies) | gVisor | Proxy and TLS | Exec and SSH | Several servers | hive Go lines | Alongside arizuko |
 |---|---|---|---|---|---|---|---|
-| Docker and hive via minsrv (chosen) | About 100 MB idle, summed main-process `VmRSS`. Excludes dockerd and shims. | Docker `runsc` registration | Caddy on demand | OpenSSH certificates and `docker exec` | One hive per server, configured placement | About 900 lines | Shares dockerd and can share `runsc` with runed |
+| Docker and hive via minsrv (chosen) | About 100 MB idle, summed main-process `VmRSS`. Excludes dockerd and shims. | Docker `runsc` registration | Caddy on demand | OpenSSH certificates and `docker exec` | One hive per server, configured placement | 1,376 production lines | Shares dockerd and can share `runsc` with runed |
 | k3s preset and hive | 386 MiB with Traefik, metrics-server and ServiceLB disabled. 648 MiB stock. Single-node cgroup anonymous memory includes the control plane, containerd and a two-pod app. | `gvisor` RuntimeClass, containerd template and `io.containerd.runsc.v1` shim. k3s does not auto-detect `runsc`. | Bundled Traefik | `kubectl exec`. SSH needs the same certificate code. | `k3s agent` join, scheduler, overlay network | About 800 lines. Auth, REST, MCP and SSH stay. Docker calls become manifests and exec. | Adds containerd, an image store and CNI and kube-proxy rules beside the host iptables rules. |
 | Nomad and hive | Separate community reports for server and agent, below. | Docker driver with `runsc` added to `allow_runtimes` | Separate proxy | `alloc exec` for docker | Node join | About 800 lines | Business Source License 1.1 on the 1.7+ lines and the 1.5.13+ and 1.6.6+ patch lines |
 
-- Docker, 2026-12-13 planning VM. `VmRSS` from `/proc/<pid>/status` was
-  11,936 KiB for the hive stand-in, 47,480 KiB for Caddy and 39,904 KiB for the registry.
-- k3s, 2026-12-03, v1.35.10+k3s1, with `--disable=traefik,metrics-server,servicelb`
-  for the smaller figure. [k3s RAM measurements](https://www.rakibulinux.com/blogs/k3s-vs-kubernetes-production).
-- Nomad server, 2021-09-03. Reported RES rose from 85 to 103 MB over 15.5
-  hours with a periodic batch job. [Server report](https://discuss.hashicorp.com/t/tips-for-running-nomad-in-resource-constrained-environments/28973/5).
-- Nomad agent, 2023-07-03. The reported post-restart 0.1% of 128,802.9 MiB
-  implies about 129 MiB from a rounded percentage. The supplied profiles
-  came from servers with Raft allocations. The reporter closed the issue
-  as unreproducible on 2023-08-07. [Agent report](https://github.com/hashicorp/nomad/issues/17789).
+### Measurements
+
+- Production lines from `git ls-files '*.go' ':!*_test.go' ':!auth/autotest/*' | xargs wc -l`.
+- `TestBudget` caps hive at 20 MiB `VmRSS` and 50 ms CPU over 60 idle seconds.
+  It caps summed main-process `VmRSS` at 130 MiB and cached-image startup at 1.0 s p50.
+- Docker, 2026-12-13 planning VM. `/proc/<pid>/status` gave 11,936 KiB for the hive stand-in,
+  47,480 KiB for Caddy and 39,904 KiB for the registry. Ten idle whoami jobs per batch
+  lowered `MemAvailable` in `/proc/meminfo` by about 20 MB per job.
+- k3s v1.35.10+k3s1, 2026-12-03. [k3s RAM measurements](https://www.rakibulinux.com/blogs/k3s-vs-kubernetes-production).
+- A Nomad server rose from 85 to 103 MB RES over 15.5 hours of periodic batch work.
+  [Server report](https://discuss.hashicorp.com/t/tips-for-running-nomad-in-resource-constrained-environments/28973/5).
+- A Nomad agent used a reported 0.1% of 128,802.9 MiB after restart, about 129 MiB.
+  This rounded figure came from a report with Raft allocations that the reporter could not reproduce.
+  [Agent report](https://github.com/hashicorp/nomad/issues/17789).
 
 When hive stops, jobs with issued certificates keep serving. The API, new
 certificates and pushes stop. Switch to k3s for a second runner that needs
@@ -236,16 +248,10 @@ Nomad license files for [1.5.13](https://github.com/hashicorp/nomad/blob/v1.5.13
 
 ## Jobs use image defaults and a data volume
 
-| Feature | First slice | Mechanism or trigger |
-|---|---|---|
-| Health checks | No | Docker may run an image's `HEALTHCHECK`. An unhealthy job can still show `running`. Restart policies act on container exits (`job/docker.go:88-91,205`). |
-| Custom domains | Deferred | The first domain needs a host-to-job field. |
-| Login-gated jobs | Deferred | The TLS front can use Caddy `forward_auth` to proxyd's `/auth/forward`. |
-| Image builds from Dockerfiles or git | No | In the guest, `crane append` pushes a layer over a base image without a daemon. |
-| Backups | None | Job volumes sit outside `/srv/data`. |
-| Network isolation | Shared network and open egress | Per-owner networks would require the proxy to join each network. |
-
-The first slice omits replicas, rolling deploys, per-job sizing, per-owner quotas, metrics, a dashboard and OpenAPI.
+Custom domains need a host-to-job field. Login-gated jobs could use Caddy's
+`forward_auth` with proxyd's `/auth/forward`. The guest can push an image layer
+with `crane append`. Image builds from Dockerfiles or git, replicas, metrics,
+a dashboard and OpenAPI are outside the current scope.
 
 | Part | Tool | Tenant isolation | First slice |
 |---|---|---|---|
@@ -254,7 +260,7 @@ The first slice omits replicas, rolling deploys, per-job sizing, per-owner quota
 | S3-like storage | Versity S3 Gateway, stateless, Apache-2.0, POSIX backend | One access key per tenant bound to its bucket directory, pending verification | Deferred until a consumer exists |
 | Scheduling | Docker restart policy and hive admission | Owner containment on every action | Local placement with no scheduler loop |
 
-See arizuko `INSTALL.md:337-345` and `ARCHITECTURE.md:126-134` for ExtendDB.
+See arizuko `INSTALL.md` and `ARCHITECTURE.md` for ExtendDB.
 [Versity S3 Gateway](https://github.com/versity/versitygw).
 
 ## End state with arizuko
@@ -268,13 +274,9 @@ arizuko compose unit ─► routd ─► runed ─► turn guest
                         └─► hive connector ─► Caddy ─► hive API
 ```
 
-0. The first slice runs transient and long-running apps. It uses one connector,
-   two folder secrets, tool grants, the proposed audience rule and the package.
-   arizuko installs the package from a path or `github.com/<owner>/<repo>/<dir>@<ref>`.
-1. The TLS front uses one host-to-upstream list to send each whole instance
-   host to proxyd's published port. The nginx vhost source is morha at
-   `b2e059c00f61f020f06e02f546d58d92cb075a18`,
-   `ansible/host_vars/hel1.quantblue.tech/vars:354-378`.
+0. [Folder setup](arizuko/README.md) connects arizuko to hive for transient and long-running jobs.
+1. The TLS front sends each instance hostname to proxyd's published port.
+   See `ansible/host_vars/hel1.quantblue.tech/vars` in morha at `b2e059c00f61f020f06e02f546d58d92cb075a18`.
 2. The agent machine of arizuko 9/54 uses a long-running job, volume and SSH
    login. Hive owns provisioning and images. A persistent root and approval
    of the 9/54 lifecycle are prerequisites for files, installed software and
@@ -294,6 +296,4 @@ substrates, `turnwire` and the parts of `container`, `safefs` and `mountsec`
 they use. The substrates import arizuko internals. Turns mount same-host
 directories named by a trusted caller. On one server, scheduling adds a hop.
 
-See arizuko `EXTENDING.md:223-242`, `proxyd/README.md` § Entry points,
-`proxycfg/README.md`, `runed/runtime.go:14-35`, `compose/compose.go:1191-1213`
-and `tests/components/imports_test.go:23-28`.
+Sources in arizuko: `EXTENDING.md`, `proxyd/README.md`, `proxycfg/README.md`, `runed/runtime.go`, `compose/compose.go` and `tests/components/imports_test.go`.

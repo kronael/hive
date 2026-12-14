@@ -6,17 +6,16 @@ existing tool with a preset.
 
 ## Gates
 
-- `make lint` is the one lint gate: gofmt, go vet, golangci-lint.
-- `make test` runs `go test ./... -count=1 -short -race`. A gate's `--- PASS`
-  lines are required output: `go test` exits 0 when `-run` matches nothing.
+- `make lint` is the one lint gate. It runs gofmt and go vet, and runs golangci-lint when installed.
+- `make test` runs `go test ./... -count=1 -short -race`. When using `-run`,
+  add `-v` and check the named test's `--- PASS` line.
 - `make build` writes `dist/hive` with `CGO_ENABLED=0`.
 
 ## Rules
 
-- Identity is configured, never derived: paths, domains and URLs come from
-  configuration; a name that is not a path is a constant in the one place that
-  reads it.
-- No caches and no state in the daemon: docker is the store.
+- Read deployment identity, domains and URLs from configuration. Define fixed
+  names and paths as constants where the code reads them.
+- Use Docker as the job store. The authd key set is the daemon's only cache.
 - No comments that narrate history; names and types carry intent.
 - Minimal: add code for a measured unmet requirement only.
 
