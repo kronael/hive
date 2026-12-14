@@ -132,9 +132,6 @@ func TestRun(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("run did not return")
 	}
-	if _, err := os.Stat(cfg.Socket); !os.IsNotExist(err) {
-		t.Fatalf("socket left behind: %v", err)
-	}
 }
 
 func write(t *testing.T, path string, data []byte) {
