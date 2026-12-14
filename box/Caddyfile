@@ -1,0 +1,37 @@
+{
+	on_demand_tls {
+		ask http://127.0.0.1:2020/internal/tls
+	}
+}
+http://127.0.0.1:2020 {
+	bind 127.0.0.1
+	reverse_proxy unix//srv/run/hive/hive.sock
+}
+{$HIVE_DOMAIN} {
+	tls {
+		issuer {$HIVE_TLS_ISSUER:acme}
+	}
+	@hive path /mcp /v1/* /health
+	handle @hive {
+		reverse_proxy unix//srv/run/hive/hive.sock
+	}
+	handle /v2/* {
+		forward_auth unix//srv/run/hive/hive.sock {
+			uri /internal/registry
+		}
+		reverse_proxy hivebox-registry:5000
+	}
+	handle {
+		respond 404
+	}
+}
+*.{$HIVE_DOMAIN} {
+	tls {
+		on_demand
+		issuer {$HIVE_TLS_ISSUER:acme}
+	}
+	map {host} {job} {
+		~^([a-z0-9-]+)\. "${1}"
+	}
+	reverse_proxy hive-{job}:8080
+}

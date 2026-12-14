@@ -1,0 +1,29 @@
+[Unit]
+Description=Docker service hivebox-proxy
+After=docker.service
+Requires=docker.service
+
+[Service]
+StartLimitInterval=0
+StartLimitBurst=100
+RestartSec=1
+TimeoutStartSec=infinity
+Restart=always
+
+ExecStartPre=-/bin/bash -c '/usr/bin/docker stop hivebox-proxy >/dev/null 2>&1'
+ExecStartPre=-/bin/bash -c '/usr/bin/docker rm -f hivebox-proxy >/dev/null 2>&1'
+ExecStop=/bin/bash -c '/usr/bin/docker rm -f hivebox-proxy >/dev/null 2>&1'
+ExecStart=/usr/bin/docker run -i --rm --name hivebox-proxy \
+    --network hive --network hivebox \
+    -p 80:80 -p 443:443 \
+    --env-file /etc/hive/hive.env \
+    -v /etc/hive/Caddyfile:/etc/caddy/Caddyfile:ro \
+    -v /srv/data/hive/caddy:/data \
+    -v /srv/run/hive:/srv/run/hive \
+    caddy:2
+
+SyslogIdentifier=hivebox-proxy
+SyslogFacility=local3
+
+[Install]
+WantedBy=default.target
