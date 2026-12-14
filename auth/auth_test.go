@@ -437,6 +437,51 @@ func TestKeyFetchBounded(t *testing.T) {
 		}
 	})
 
+	t.Run("known kid does not wait for a fetch in flight", func(t *testing.T) {
+		var slow atomic.Bool
+		started := make(chan struct{})
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if slow.Load() {
+				close(started)
+				<-release
+			}
+			_, _ = w.Write(set)
+		}))
+		t.Cleanup(srv.Close)
+		t.Cleanup(func() { close(release) })
+		v := newTestVerifier(t, srv.URL, now)
+		if _, err := v.Verify(context.Background(), sign("k")); err != nil {
+			t.Fatalf("warm: %v", err)
+		}
+		v.keys.fetched = time.Time{}
+		slow.Store(true)
+		done := make(chan error, 1)
+		go func() {
+			_, err := v.Verify(context.Background(), sign("forged"))
+			done <- err
+		}()
+		<-started
+		fast := make(chan error, 1)
+		go func() {
+			_, err := v.Verify(context.Background(), sign("k"))
+			fast <- err
+		}()
+		select {
+		case err := <-fast:
+			if err != nil {
+				t.Fatalf("known kid: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("known kid waited for the fetch")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("unknown kid returned before the fetch ended: %v", err)
+		default:
+		}
+	})
+
 	t.Run("redirect off the configured host is refused", func(t *testing.T) {
 		var hit atomic.Bool
 		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

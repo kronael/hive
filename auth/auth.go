@@ -64,15 +64,19 @@ func newKeySet(jwksURL string) *keySet {
 
 func (k *keySet) find(ctx context.Context, kid string) (jose.JSONWebKey, bool) {
 	k.mu.Lock()
-	defer k.mu.Unlock()
 	if key, ok := k.lookup(kid); ok {
+		k.mu.Unlock()
 		return key, true
 	}
 	if !k.fetched.IsZero() && time.Since(k.fetched) < refreshInterval {
+		k.mu.Unlock()
 		return jose.JSONWebKey{}, false
 	}
 	k.fetched = time.Now()
+	k.mu.Unlock()
 	keys, err := k.fetch(context.WithoutCancel(ctx))
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	if err != nil {
 		slog.Warn("key fetch failed", "url", k.url, "err", err)
 	} else {
