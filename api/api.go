@@ -299,9 +299,7 @@ func (s *Server) restLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) restSSHCert(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		PublicKey string `json:"public_key"`
-	}
+	var body certArgs
 	if err := decode(w, r, &body); err != nil {
 		reply(w, nil, err)
 		return

@@ -403,11 +403,7 @@ func (d *Docker) Logs(ctx context.Context, id string, tail int) (string, error) 
 	if _, err := d.get(ctx, id); err != nil {
 		return "", err
 	}
-	n := "all"
-	if tail > 0 {
-		n = strconv.Itoa(tail)
-	}
-	rc, err := d.cli.ContainerLogs(ctx, id, container.LogsOptions{ShowStdout: true, ShowStderr: true, Tail: n})
+	rc, err := d.cli.ContainerLogs(ctx, id, container.LogsOptions{ShowStdout: true, ShowStderr: true, Tail: strconv.Itoa(tail)})
 	if err != nil {
 		return "", err
 	}

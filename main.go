@@ -31,6 +31,7 @@ const (
 
 type config struct {
 	Domain, JWKSURL, Socket, SSHCA, SSHHostKey string
+	Verify                                     *auth.Verifier
 }
 
 func readConfig(getenv func(string) string) (config, error) {
@@ -49,7 +50,8 @@ func readConfig(getenv func(string) string) (config, error) {
 			return config{}, fmt.Errorf("%s is not set", v.name)
 		}
 	}
-	if _, err := auth.NewVerifier(c.JWKSURL, c.Domain); err != nil {
+	var err error
+	if c.Verify, err = auth.NewVerifier(c.JWKSURL, c.Domain); err != nil {
 		return config{}, fmt.Errorf("HIVE_JWKS_URL: %w", err)
 	}
 	return c, nil
@@ -60,10 +62,6 @@ func dockerConfig() job.Config {
 }
 
 func run(ctx context.Context, cfg config, jobs api.Jobs) error {
-	verify, err := auth.NewVerifier(cfg.JWKSURL, cfg.Domain)
-	if err != nil {
-		return err
-	}
 	keyPEM, err := os.ReadFile(cfg.SSHCA)
 	if err != nil {
 		return err
@@ -81,7 +79,7 @@ func run(ctx context.Context, cfg config, jobs api.Jobs) error {
 		return fmt.Errorf("%s: want <key type> <key>", cfg.SSHHostKey)
 	}
 	srv := &api.Server{
-		Verify:  verify,
+		Verify:  cfg.Verify,
 		Jobs:    jobs,
 		Domain:  cfg.Domain,
 		SSHCA:   ca,

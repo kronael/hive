@@ -202,7 +202,7 @@ func TestDocker(t *testing.T) {
 			t.Errorf("Get id = %s, Run id = %s", got.ID, st.ID)
 		}
 		waitFor(t, "log line started", func() bool {
-			out, err := d.Logs(ctx, st.ID, 0)
+			out, err := d.Logs(ctx, st.ID, 100)
 			return err == nil && strings.Contains(out, "started")
 		})
 		ip := c.NetworkSettings.Networks[testNet].IPAddress
@@ -231,7 +231,7 @@ func TestDocker(t *testing.T) {
 		if got.ExitCode != 3 {
 			t.Errorf("exit code = %d", got.ExitCode)
 		}
-		out, err := d.Logs(ctx, got.ID, 0)
+		out, err := d.Logs(ctx, got.ID, 100)
 		must(t, err)
 		if out != "hi\n" {
 			t.Errorf("logs = %q", out)
@@ -272,13 +272,13 @@ func TestDocker(t *testing.T) {
 			t.Errorf("replaced container still there: %v", err)
 		}
 		waitFor(t, "file read by the successor", func() bool {
-			out, err := d.Logs(ctx, second.ID, 0)
+			out, err := d.Logs(ctx, second.ID, 100)
 			return err == nil && out == "one\n"
 		})
 		if err := d.Kill(ctx, first); err == nil {
 			t.Error("Kill of the replaced container succeeded")
 		}
-		if _, err := d.Logs(ctx, first.ID, 0); err == nil {
+		if _, err := d.Logs(ctx, first.ID, 100); err == nil {
 			t.Error("Logs of the replaced container succeeded")
 		}
 		if _, err := cli.VolumeInspect(ctx, prefix+testPrefix+"keep"); err != nil {
@@ -543,7 +543,7 @@ func TestDocker(t *testing.T) {
 		got, err := d.Run(ctx, other)
 		must(t, err)
 		waitFor(t, "empty /data", func() bool {
-			out, err := d.Logs(ctx, got.ID, 0)
+			out, err := d.Logs(ctx, got.ID, 100)
 			return err == nil && out == "done\n"
 		})
 	})
@@ -595,7 +595,7 @@ func TestDocker(t *testing.T) {
 			got, err = d.Get(ctx, st.Name)
 			return err == nil && got.State == "exited"
 		})
-		out, _ := d.Logs(ctx, got.ID, 0)
+		out, _ := d.Logs(ctx, got.ID, 100)
 		if got.ExitCode != 0 {
 			t.Errorf("nslookup exit %d: %s", got.ExitCode, out)
 		}

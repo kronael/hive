@@ -43,7 +43,7 @@ e2e-box: build e2e-host
 	$(DOCKER) exec -e ANSIBLE_ROLES_PATH=/src/minsrv/ansible/roles hive-e2e-host \
 	  ansible-playbook -c local -i localhost, /src/hive/e2e/box.yml
 
-test-e2e: e2e-host e2e-box
+test-e2e: e2e-box
 	CGO_ENABLED=0 go test -c -o dist/e2e.test .
 	CGO_ENABLED=0 go test -c -o dist/job.test ./job
 	$(DOCKER) exec hive-e2e-host /src/hive/dist/job.test -test.v -test.timeout 30m -test.run TestDocker

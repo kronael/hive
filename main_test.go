@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/kronael/hive/auth"
 	"github.com/kronael/hive/job"
 )
 
@@ -41,7 +42,11 @@ func TestReadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg != (config{"hive.test", "https://authd.test/v1/keys", "/run/hive.sock", "/srv/key/hive/ssh_ca", "/etc/ssh/host.pub"}) {
+	if cfg.Verify == nil {
+		t.Fatal("config has no verifier")
+	}
+	cfg.Verify = nil
+	if cfg != (config{"hive.test", "https://authd.test/v1/keys", "/run/hive.sock", "/srv/key/hive/ssh_ca", "/etc/ssh/host.pub", nil}) {
 		t.Fatalf("config %+v", cfg)
 	}
 
@@ -93,6 +98,10 @@ func TestRun(t *testing.T) {
 		Socket:     filepath.Join(dir, "hive.sock"),
 		SSHCA:      filepath.Join(dir, "ssh_ca"),
 		SSHHostKey: filepath.Join(dir, "host.pub"),
+	}
+	cfg.Verify, err = auth.NewVerifier(cfg.JWKSURL, cfg.Domain)
+	if err != nil {
+		t.Fatal(err)
 	}
 	write(t, cfg.SSHCA, pem.EncodeToMemory(block))
 	write(t, cfg.SSHHostKey, ssh.MarshalAuthorizedKey(sshPub))
