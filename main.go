@@ -26,7 +26,7 @@ const (
 	jobNetwork   = "hive"
 	registryAddr = "127.0.0.1:5000"
 	runtimeName  = "runsc"
-	stopTime     = 10 * time.Second
+	stopTime     = job.FinishTime + 10*time.Second
 )
 
 type config struct {
@@ -160,6 +160,9 @@ func serve(ctx context.Context) error {
 	docker, err := job.NewDocker(ctx, dockerConfig())
 	if err != nil {
 		return err
+	}
+	if err := docker.Settle(ctx); err != nil {
+		slog.Error("settle", "err", err)
 	}
 	return run(ctx, cfg, docker)
 }

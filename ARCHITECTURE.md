@@ -81,6 +81,17 @@ starts the old one again when it was running and returns the start error. Two
 containers never run on one `/data` volume. `job_kill` removes the container
 before removing the volume and releasing the name.
 
+One settle step, under the name lock, finishes a replace that stopped early. A
+`next-hive-<name>` with label `hive.job=<name>` and the owner of the volume
+`hive-<name>` takes the name when it runs (the old container is removed first)
+and is removed when it does not. Run and Kill settle first, and hive settles
+every `next-hive-*` container at startup. Any other container named
+`next-hive-<name>` is never touched, and Run answers 409 held. Hive waits up to
+`job.FinishTime` plus 10 seconds on shutdown and the unit allows 60, so a
+restart lets an in-flight replace finish. A hard crash between stopping the old
+container and starting the new one leaves the old one stopped
+([JOB-REPLACE-CRASH](BUGS.md#resources-and-storage)).
+
 Each job runs under `runsc` with 1 CPU, 512 MiB RAM, zero swap, a 512-process
 limit, all capabilities dropped and `no-new-privileges`. `containerSpec`
 disables Docker image health checks. hive checks overlay and limit support

@@ -13,6 +13,7 @@ Environment=HIVE_SSH_HOST_KEY=/etc/ssh/ssh_host_ed25519_key.pub
 ExecStart=/usr/local/bin/hive
 Restart=always
 RestartSec=1
+TimeoutStopSec=60
 SyslogIdentifier=hive
 SyslogFacility=local3
 

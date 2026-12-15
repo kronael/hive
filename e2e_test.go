@@ -426,6 +426,35 @@ func firewallOnce(t *testing.T) {
 	registryReach(t)
 }
 
+// leaveReplace puts a job in the state of a hive that stopped between starting
+// the new container and renaming it: the new one runs as next-hive-<name> and
+// a stopped container holds hive-<name>.
+func (b *box) leaveReplace(t *testing.T, name string) job.Status {
+	t.Helper()
+	b.killLater(t, name)
+	s := b.run(t, b.tok["a.token"], name, job.Job{Image: "a/hello:1", Cmd: []string{"sh", "-c", hello}, Restart: true})
+	must(t, "docker", "rename", "hive-"+name, "next-hive-"+name)
+	must(t, "docker", "create", "--name", "hive-"+name, "--label", "hive.job="+name, "--label", "hive.owner=a", "busybox:1")
+	return s
+}
+
+func (b *box) settled(t *testing.T, name, id string) {
+	t.Helper()
+	err := waitFor(30*time.Second, func() error {
+		got := must(t, "docker", "ps", "-a", "--no-trunc", "--filter", "name=^/hive-"+name+"$", "--format", "{{.ID}} {{.State}}")
+		if got != id+" running" {
+			return fmt.Errorf("containers named like hive-%s: %q, want %s running", name, got, id)
+		}
+		if left := must(t, "docker", "ps", "-aq", "--filter", "name=next-hive-"+name); left != "" {
+			return fmt.Errorf("next container left: %s", left)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBox(t *testing.T) {
 	b := setup(t)
 	a, aPush := b.tok["a.token"], b.tok["a.push_token"]
@@ -621,6 +650,86 @@ func TestBox(t *testing.T) {
 			}
 		}
 		b.waitURL(t, "hello", "hello")
+	})
+
+	t.Run("Jobs/replace_settled_by_run", func(t *testing.T) {
+		old := b.leaveReplace(t, "settlerun")
+		b.run(t, a, "settlerun", job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
+		if n := must(t, "docker", "ps", "-aq", "--filter", "label=hive.job=settlerun"); len(strings.Fields(n)) != 1 {
+			t.Fatalf("containers of the job after Run: %q (the interrupted replace ran as %s)", n, old.ID)
+		}
+		b.waitURL(t, "settlerun", "hello")
+	})
+	t.Run("Jobs/replace_settled_by_kill", func(t *testing.T) {
+		b.killLater(t, "settlekill")
+		b.run(t, a, "settlekill", job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
+		must(t, "docker", "create", "--name", "next-hive-settlekill", "--label", "hive.job=settlekill", "--label", "hive.owner=a",
+			"-v", "hive-settlekill:/data", "busybox:1")
+		b.call(t, 204, "DELETE", "/v1/jobs/settlekill", bearer(a), "")
+		if left := must(t, "docker", "ps", "-aq", "--filter", "name=hive-settlekill"); left != "" {
+			t.Fatalf("containers after Kill: %s", left)
+		}
+		if left := must(t, "docker", "volume", "ls", "-q", "--filter", "name=hive-settlekill"); left != "" {
+			t.Fatalf("volume after Kill: %s", left)
+		}
+	})
+	t.Run("Jobs/replace_settled_at_startup", func(t *testing.T) {
+		s := b.leaveReplace(t, "settleboot")
+		must(t, "systemctl", "restart", "hive")
+		if err := b.waitHealth(); err != nil {
+			t.Fatal(err)
+		}
+		b.settled(t, "settleboot", s.ID)
+		b.waitURL(t, "settleboot", "hello")
+	})
+	t.Run("Jobs/foreign_next_untouched", func(t *testing.T) {
+		b.killLater(t, "foreign")
+		for _, labels := range [][]string{nil, {"--label", "hive.job=foreign", "--label", "hive.owner=a"}} {
+			id := must(t, "docker", append(append([]string{"create", "--name", "next-hive-foreign"}, labels...), "busybox:1")...)
+			body, err := json.Marshal(job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.call(t, 409, "PUT", "/v1/jobs/foreign", bearer(a), string(body))
+			must(t, "systemctl", "restart", "hive")
+			if err := b.waitHealth(); err != nil {
+				t.Fatal(err)
+			}
+			if got := must(t, "docker", "ps", "-aq", "--no-trunc", "--filter", "name=next-hive-foreign"); got != id {
+				t.Fatalf("foreign container after Run and restart: %q, want %s", got, id)
+			}
+			must(t, "docker", "rm", "-f", id)
+		}
+	})
+	t.Run("Jobs/restart_waits_for_replace", func(t *testing.T) {
+		b.killLater(t, "slow")
+		stubborn := job.Job{Image: "a/hello:1", Cmd: []string{"sh", "-c", `trap "" TERM; while :; do sleep 1; done`}, Restart: true}
+		b.run(t, a, "slow", stubborn)
+		body, err := json.Marshal(stubborn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type reply struct {
+			code int
+			out  string
+			err  error
+		}
+		done := make(chan reply, 1)
+		go func() {
+			code, out, err := b.do("PUT", "/v1/jobs/slow", bearer(a), "application/json", string(body))
+			done <- reply{code, out, err}
+		}()
+		time.Sleep(time.Second)
+		must(t, "systemctl", "restart", "hive")
+		if r := <-done; r.err != nil || r.code != 200 {
+			t.Fatalf("replace across a hive restart: %d %v %s", r.code, r.err, r.out)
+		}
+		if err := b.waitHealth(); err != nil {
+			t.Fatal(err)
+		}
+		if got := must(t, "docker", "ps", "-a", "--filter", "label=hive.job=slow", "--format", "{{.Names}} {{.State}}"); got != "hive-slow running" {
+			t.Fatalf("containers of slow: %q", got)
+		}
 	})
 
 	t.Run("TLS/internal_paths_not_public", func(t *testing.T) {

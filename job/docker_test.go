@@ -344,6 +344,47 @@ func TestDocker(t *testing.T) {
 		}
 	})
 
+	t.Run("settle finishes a replace that stopped before its rename", func(t *testing.T) {
+		j := Job{Name: testPrefix + "settle", Owner: testOwner, Image: "acme/busybox:1", Cmd: longCmd, Restart: true}
+		cur, err := d.Run(ctx, j)
+		must(t, err)
+		cfg, host := containerSpec(j, d.cfg)
+		must(t, cli.ContainerRename(ctx, cur.ID, nextPrefix+j.Name))
+		_, err = cli.ContainerCreate(ctx, cfg, host, nil, nil, prefix+j.Name)
+		must(t, err)
+		must(t, d.Settle(ctx))
+		got, err := d.Get(ctx, j.Name)
+		must(t, err)
+		if got.ID != cur.ID || got.State != "running" {
+			t.Errorf("job after settle: %+v, want %s running", got, cur.ID)
+		}
+		if _, err := cli.ContainerInspect(ctx, nextPrefix+j.Name); !client.IsErrNotFound(err) {
+			t.Errorf("next container still there: %v", err)
+		}
+
+		cfg.Cmd = []string{"sleep", "600"}
+		stopped, err := cli.ContainerCreate(ctx, cfg, host, nil, nil, nextPrefix+j.Name)
+		must(t, err)
+		if err := d.Kill(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cli.ContainerInspect(ctx, stopped.ID); !client.IsErrNotFound(err) {
+			t.Errorf("a stopped next container survived Kill: %v", err)
+		}
+	})
+
+	t.Run("foreign next container is held", func(t *testing.T) {
+		stray, err := cli.ContainerCreate(ctx, &container.Config{Image: "busybox:1"}, nil, nil, nil, nextPrefix+testPrefix+"foreign")
+		must(t, err)
+		if _, err := d.Run(ctx, Job{Name: testPrefix + "foreign", Owner: testOwner, Image: "acme/busybox:1"}); !errors.Is(err, ErrHeld) {
+			t.Fatalf("Run = %v, want ErrHeld", err)
+		}
+		must(t, d.Settle(ctx))
+		if _, err := cli.ContainerInspect(ctx, stray.ID); err != nil {
+			t.Errorf("foreign container after Run and Settle: %v", err)
+		}
+	})
+
 	t.Run("other owner is held", func(t *testing.T) {
 		other := keep
 		other.Owner = testOther
@@ -632,7 +673,7 @@ func cleanup(cli *client.Client, addr string) {
 			_ = cli.ContainerRemove(ctx, c.ID, rm)
 		}
 	}
-	for _, n := range []string{testPrefix + "registry", testPrefix + "maker", testName("stray"), testName("mismatch")} {
+	for _, n := range []string{testPrefix + "registry", testPrefix + "maker", testName("stray"), testName("mismatch"), nextPrefix + testPrefix + "foreign"} {
 		_ = cli.ContainerRemove(ctx, n, rm)
 	}
 	for _, owner := range []string{testOwner, testOther} {

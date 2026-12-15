@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -138,5 +139,24 @@ func write(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestShutdownWait(t *testing.T) {
+	unit, err := os.ReadFile("box/hive.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seconds int
+	for _, line := range strings.Split(string(unit), "\n") {
+		if v, ok := strings.CutPrefix(line, "TimeoutStopSec="); ok {
+			seconds, _ = strconv.Atoi(v)
+		}
+	}
+	if stopTime <= job.FinishTime {
+		t.Errorf("stopTime %v does not outlast a replace's %v", stopTime, job.FinishTime)
+	}
+	if time.Duration(seconds)*time.Second <= stopTime {
+		t.Errorf("TimeoutStopSec=%d does not outlast stopTime %v", seconds, stopTime)
 	}
 }

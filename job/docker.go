@@ -37,7 +37,7 @@ const (
 	logDriver    = "syslog"
 	logFacility  = "local3"
 	maxLogBytes  = 1 << 20
-	finishTime   = 30 * time.Second
+	FinishTime   = 30 * time.Second
 	discardTries = 5
 )
 
@@ -130,6 +130,11 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 		return Status{}, fmt.Errorf("%w: %w", ErrPull, err)
 	}
 	defer d.names.lock(j.Name)()
+	if held, err := d.settle(ctx, j.Name); held {
+		return Status{}, ErrHeld
+	} else if err != nil {
+		return Status{}, err
+	}
 	old, err := d.cli.ContainerInspect(ctx, prefix+j.Name)
 	switch {
 	case err == nil:
@@ -148,22 +153,19 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 	}
 	ctx, cancel := finish(ctx)
 	defer cancel()
-	next := nextPrefix + j.Name
-	// a next container left by a crashed replace; the create below fails if it stays
-	_ = d.remove(ctx, next)
-	created, err := d.cli.ContainerCreate(ctx, cfg, host, nil, nil, next)
+	created, err := d.cli.ContainerCreate(ctx, cfg, host, nil, nil, nextPrefix+j.Name)
 	if err != nil {
 		return Status{}, fmt.Errorf("%w: %w", ErrStart, err)
 	}
 	replaced := old.ContainerJSONBase != nil
 	if replaced {
 		if err := d.cli.ContainerStop(ctx, old.ID, container.StopOptions{}); err != nil {
-			d.discard(ctx, created.ID)
+			d.discard(created.ID)
 			return Status{}, err
 		}
 	}
 	if err := d.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
-		d.discard(ctx, created.ID)
+		d.discard(created.ID)
 		if replaced && old.State.Running {
 			if rerr := d.cli.ContainerStart(ctx, old.ID, container.StartOptions{}); rerr != nil {
 				return Status{}, fmt.Errorf("%w: %w (the old job did not restart: %v)", ErrStart, err, rerr)
@@ -192,14 +194,16 @@ func (d *Docker) pull(ctx context.Context, ref string) error {
 }
 
 func finish(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), finishTime)
+	return context.WithTimeout(context.WithoutCancel(ctx), FinishTime)
 }
 
 func (d *Docker) remove(ctx context.Context, id string) error {
 	return d.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true})
 }
 
-func (d *Docker) discard(ctx context.Context, id string) {
+func (d *Docker) discard(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), FinishTime)
+	defer cancel()
 	for range discardTries {
 		if d.remove(ctx, id) == nil {
 			return
@@ -207,6 +211,71 @@ func (d *Docker) discard(ctx context.Context, id string) {
 		time.Sleep(time.Second)
 	}
 	// the leftover is not a job, and the next run of the name removes it
+}
+
+// settle finishes a replace that stopped before its rename. A running
+// next-hive-<name> of this job takes the name; a stopped one is removed. held
+// is true when the name belongs to a container that is not this job's.
+// The caller holds the name lock.
+func (d *Docker) settle(ctx context.Context, name string) (held bool, err error) {
+	next, err := d.cli.ContainerInspect(ctx, nextPrefix+name)
+	if client.IsErrNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if next.ContainerJSONBase == nil || next.Config == nil || next.State == nil || next.Config.Labels[labelJob] != name {
+		return true, nil
+	}
+	vol, err := d.cli.VolumeInspect(ctx, prefix+name)
+	if client.IsErrNotFound(err) || err == nil && vol.Labels[labelOwner] != next.Config.Labels[labelOwner] {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := finish(ctx)
+	defer cancel()
+	if !next.State.Running {
+		return false, d.remove(ctx, next.ID)
+	}
+	old, err := d.cli.ContainerInspect(ctx, prefix+name)
+	if err == nil {
+		if _, ok := d.status(old); !ok {
+			return true, nil
+		}
+		if err := d.remove(ctx, old.ID); err != nil {
+			return false, err
+		}
+	} else if !client.IsErrNotFound(err) {
+		return false, err
+	}
+	return false, d.cli.ContainerRename(ctx, next.ID, prefix+name)
+}
+
+// Settle runs settle for every next-hive-<name> container.
+func (d *Docker) Settle(ctx context.Context) error {
+	cs, err := d.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("name", nextPrefix))})
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, c := range cs {
+		for _, n := range c.Names {
+			name, ok := strings.CutPrefix(n, "/"+nextPrefix)
+			if !ok || !nameRe.MatchString(name) {
+				continue
+			}
+			func() {
+				defer d.names.lock(name)()
+				if _, err := d.settle(ctx, name); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", name, err))
+				}
+			}()
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (d *Docker) Get(ctx context.Context, name string) (Status, error) {
@@ -275,6 +344,9 @@ func (d *Docker) List(ctx context.Context) ([]Status, error) {
 
 func (d *Docker) Kill(ctx context.Context, st Status) error {
 	defer d.names.lock(st.Name)()
+	if _, err := d.settle(ctx, st.Name); err != nil {
+		return err
+	}
 	cur, err := d.get(ctx, st.ID)
 	if err != nil {
 		return err
