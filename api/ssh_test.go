@@ -63,7 +63,7 @@ func TestCert(t *testing.T) {
 				t.Fatalf("validity %v, want %v", got, c.want)
 			}
 			co := cert.CriticalOptions
-			if len(co) != 1 || co["force-command"] != "/usr/local/bin/hive enter acme/team" {
+			if len(co) != 1 || co["force-command"] != "exec /usr/local/bin/hive enter acme/team" {
 				t.Fatalf("critical options %v", co)
 			}
 			ext := cert.Extensions
@@ -115,7 +115,7 @@ func TestCert(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if perms.CriticalOptions["force-command"] != "/usr/local/bin/hive enter a" {
+		if perms.CriticalOptions["force-command"] != "exec /usr/local/bin/hive enter a" {
 			t.Fatalf("critical options %v", perms.CriticalOptions)
 		}
 	})

@@ -92,6 +92,14 @@ func TestSSH(t *testing.T) {
 			t.Fatalf("hostname: %q (exit %d), want %q", got, code, want)
 		}
 	})
+	t.Run("session_dies_with_client", func(t *testing.T) {
+		sessionEnds(t, idA, func(cmd *exec.Cmd, _ string) { _ = cmd.Process.Kill() })
+	})
+	t.Run("session_dies_with_sshd", func(t *testing.T) {
+		sessionEnds(t, idA, func(_ *exec.Cmd, pid string) {
+			must(t, "kill", "-9", must(t, "ps", "-o", "ppid=", "-p", pid))
+		})
+	})
 	t.Run("other_host_key", func(t *testing.T) {
 		other := keygen(t, t.TempDir())
 		pub, err := os.ReadFile(other + ".pub")
@@ -124,7 +132,7 @@ func TestSSH(t *testing.T) {
 		old := idA
 		old.key = keygen(t, t.TempDir())
 		must(t, "ssh-keygen", "-q", "-s", sshCA, "-I", "expired", "-n", "hive", "-V", "-2h:-1h",
-			"-O", "clear", "-O", "permit-pty", "-O", "force-command=/usr/local/bin/hive enter a", old.key+".pub")
+			"-O", "clear", "-O", "permit-pty", "-O", "force-command=exec /usr/local/bin/hive enter a", old.key+".pub")
 		old.cert = old.key + "-cert.pub"
 		if got, code := old.run(nil, "hello", "hostname"); code == 0 {
 			t.Fatalf("an expired certificate was accepted: %q", got)
@@ -161,6 +169,38 @@ func TestSSH(t *testing.T) {
 	t.Run("push_token_refused", func(t *testing.T) {
 		b.call(t, 403, "POST", "/v1/ssh_certs", bearer(b.tok["a.push_token"]), `{"public_key":"x"}`)
 	})
+}
+
+func sessionEnds(t *testing.T, id sshID, end func(cmd *exec.Cmd, execPID string)) {
+	t.Helper()
+	cid := must(t, "docker", "inspect", "-f", "{{.Id}}", "hive-hello")
+	cmd := id.cmd(nil, "hello", "sleep", "100000")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	execs := func() string {
+		out, _ := sh("", "pgrep", "-f", "^/usr/bin/docker exec -i "+cid)
+		return strings.TrimSpace(out)
+	}
+	var pid string
+	if err := waitFor(20*time.Second, func() error {
+		if pid = execs(); pid == "" {
+			return fmt.Errorf("no docker exec of the session yet")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	end(cmd, pid)
+	if err := waitFor(10*time.Second, func() error {
+		if pids := execs(); pids != "" {
+			return fmt.Errorf("docker exec outlives its session: %s", pids)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func journal(t *testing.T, since time.Time, tag string) []map[string]any {

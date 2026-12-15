@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -115,9 +116,14 @@ func enter(ctx context.Context, owner string) error {
 		return err
 	}
 	_, tty := os.LookupEnv("SSH_TTY")
-	argv, err := api.EnterCommand(ctx, docker.Get, owner, os.Getenv("SSH_ORIGINAL_COMMAND"), tty)
+	original := os.Getenv("SSH_ORIGINAL_COMMAND")
+	argv, err := api.EnterCommand(ctx, docker.Get, owner, original, tty)
 	if err != nil {
 		return err
+	}
+	runtime.LockOSThread()
+	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_PDEATHSIG, uintptr(syscall.SIGKILL), 0); errno != 0 {
+		return errno
 	}
 	return syscall.Exec(argv[0], argv, os.Environ())
 }

@@ -41,7 +41,7 @@ func signCert(ca ssh.Signer, pub ssh.PublicKey, c auth.Caller, now time.Time) (*
 		ValidAfter:      uint64(now.Unix()),
 		ValidBefore:     uint64(end.Unix()),
 		Permissions: ssh.Permissions{
-			CriticalOptions: map[string]string{"force-command": "/usr/local/bin/hive enter " + c.Owner},
+			CriticalOptions: map[string]string{"force-command": "exec /usr/local/bin/hive enter " + c.Owner},
 			Extensions:      map[string]string{"permit-pty": ""},
 		},
 	}

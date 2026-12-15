@@ -430,7 +430,7 @@ func TestActions(t *testing.T) {
 				t.Fatalf("%s: %v", face, err)
 			}
 			cert, ok := parsed.(*ssh.Certificate)
-			if !ok || cert.CriticalOptions["force-command"] != "/usr/local/bin/hive enter a/b" {
+			if !ok || cert.CriticalOptions["force-command"] != "exec /usr/local/bin/hive enter a/b" {
 				t.Errorf("%s: certificate %+v", face, parsed)
 			}
 			if out.KnownHost != domain+" "+hostKey {
