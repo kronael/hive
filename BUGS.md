@@ -120,7 +120,9 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
   stopping the old container and starting the new one leaves the old container
   stopped. The next `job_run` of the name, or `job_kill`, removes the unstarted
   `next-hive-<name>`; the owner reruns the job to bring it back
-  (`Docker.Run`, `Docker.settle`). Owner decision. no test — ops.
+  (`Docker.Run`, `Docker.settle`). When `job_kill` settles a started
+  `next-hive-<name>`, that call returns `no such job`, because its status names
+  the old container; a second `job_kill` removes the job. Owner decision. no test — ops.
   **Options:** (a) the owner reruns, (b) hive restarts the old container at
   startup. **Default if nothing is decided:** (a).
 - **JOB-TRANSIENT-RESTART** (MED, design) — A dockerd restart ends transient
