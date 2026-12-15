@@ -87,8 +87,9 @@ One settle step, under the name lock, finishes a replace that stopped early. A
 old container is removed first) and is removed when it never started. Run and Kill settle first, and hive settles
 every `next-hive-*` container at startup. Any other container named
 `next-hive-<name>` is never touched, and Run answers 409 held. Hive waits up to
-`job.FinishTime` plus 10 seconds on shutdown and the unit allows 60, so a
-restart lets an in-flight replace finish. A hard crash between stopping the old
+`job.FinishTime` plus 10 seconds on shutdown and the unit allows 60. A request
+context ends at SIGTERM, so a replace still pulling or waiting for the name lock
+stops and keeps the old job; a replace past that point finishes. A hard crash between stopping the old
 container and starting the new one leaves the old one stopped
 ([JOB-REPLACE-CRASH](BUGS.md#resources-and-storage)).
 

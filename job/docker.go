@@ -131,6 +131,9 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 		return Status{}, fmt.Errorf("%w: %w", ErrPull, err)
 	}
 	defer d.names.lock(j.Name)()
+	if err := ctx.Err(); err != nil {
+		return Status{}, err
+	}
 	if held, err := d.settle(ctx, j.Name); held {
 		return Status{}, ErrHeld
 	} else if err != nil {

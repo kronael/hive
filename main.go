@@ -94,10 +94,11 @@ func run(ctx context.Context, cfg config, jobs api.Jobs) error {
 	if err != nil {
 		return err
 	}
-	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:  30 * time.Second,
-		WriteTimeout: 10 * time.Minute,
-		IdleTimeout:  2 * time.Minute,
+	httpSrv := &http.Server{Handler: srv.Handler(), BaseContext: func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      10 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
 	}
 	done := make(chan error, 1)
 	go func() { done <- httpSrv.Serve(ln) }()

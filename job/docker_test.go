@@ -395,6 +395,33 @@ func TestDocker(t *testing.T) {
 		}
 	})
 
+	t.Run("run cancelled after the pull leaves the job", func(t *testing.T) {
+		j := Job{Name: testPrefix + "cancel", Owner: testOwner, Image: "acme/busybox:1", Cmd: longCmd, Restart: true}
+		cur, err := d.Run(ctx, j)
+		must(t, err)
+		unlock := d.names.lock(j.Name)
+		rctx, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() {
+			_, err := d.Run(rctx, j)
+			done <- err
+		}()
+		time.Sleep(3 * time.Second)
+		cancel()
+		unlock()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Run = %v, want context.Canceled", err)
+		}
+		got, err := d.Get(ctx, j.Name)
+		must(t, err)
+		if got.ID != cur.ID || got.State != "running" {
+			t.Errorf("job after cancelled run: %+v, want %s running", got, cur.ID)
+		}
+		if _, err := cli.ContainerInspect(ctx, nextPrefix+j.Name); !client.IsErrNotFound(err) {
+			t.Errorf("next container still there: %v", err)
+		}
+	})
+
 	t.Run("foreign next container is held", func(t *testing.T) {
 		stray, err := cli.ContainerCreate(ctx, &container.Config{Image: "busybox:1"}, nil, nil, nil, nextPrefix+testPrefix+"foreign")
 		must(t, err)

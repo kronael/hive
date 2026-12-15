@@ -732,6 +732,39 @@ func TestBox(t *testing.T) {
 		}
 	})
 
+	t.Run("Jobs/restart_cancels_pull", func(t *testing.T) {
+		b.killLater(t, "pull")
+		spec := job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true}
+		old := b.run(t, a, "pull", spec)
+		body, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		must(t, "docker", "pause", "hivebox-registry")
+		t.Cleanup(func() { _, _ = sh("", "docker", "unpause", "hivebox-registry") })
+		code := make(chan int, 1)
+		go func() {
+			c, _, _ := b.do("PUT", "/v1/jobs/pull", bearer(a), "application/json", string(body))
+			code <- c
+		}()
+		time.Sleep(3 * time.Second)
+		start := time.Now()
+		must(t, "systemctl", "restart", "hive")
+		if took := time.Since(start); took > 20*time.Second {
+			t.Errorf("restart took %v with a pull in flight", took)
+		}
+		if c := <-code; c == 200 {
+			t.Error("the replace answered 200 across a restart that cancelled its pull")
+		}
+		must(t, "docker", "unpause", "hivebox-registry")
+		if err := b.waitHealth(); err != nil {
+			t.Fatal(err)
+		}
+		if got := must(t, "docker", "ps", "-a", "--no-trunc", "--filter", "label=hive.job=pull", "--format", "{{.ID}} {{.State}}"); got != old.ID+" running" {
+			t.Fatalf("containers of pull: %q, want %s running", got, old.ID)
+		}
+	})
+
 	t.Run("TLS/internal_paths_not_public", func(t *testing.T) {
 		b.call(t, 404, "GET", "/internal/tls?domain=hello.hive.test", "", "")
 		b.call(t, 404, "GET", "/internal/registry", "", "")
