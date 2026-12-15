@@ -19,8 +19,8 @@ which the role writes once.
 The [registry unit](box/hivebox-registry.service) exposes host pulls on loopback
 and installs two rules at startup: a `DOCKER-USER` drop for forwarded traffic and
 an `nft` output reject for connections to `127.0.0.1:5000` from any uid but 0
-(the rule matches the conntrack original destination, which docker's DNAT
-rewrites; the role installs `nftables`).
+(the rule matches the conntrack original destination, so it holds whether
+docker-proxy or a DNAT rule serves the port; the role installs `nftables`).
 The [proxy unit](box/hivebox-proxy.service) installs an `INPUT` drop for new
 connections from the `hive` bridge, so jobs cannot reach host services. Replies to
 connections the host opened, such as docker-proxy's to Caddy, still pass. Both networks have
