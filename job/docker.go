@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/docker/docker/api/types"
@@ -45,9 +44,9 @@ type Config struct {
 }
 
 type Docker struct {
-	cli *client.Client
-	cfg Config
-	mu  sync.Mutex
+	cli   *client.Client
+	cfg   Config
+	names nameLocks
 }
 
 func NewDocker(ctx context.Context, cfg Config) (*Docker, error) {
@@ -65,7 +64,7 @@ func NewDocker(ctx context.Context, cfg Config) (*Docker, error) {
 	if err := checkHost(info, cfg.Runtime); err != nil {
 		return nil, err
 	}
-	return &Docker{cli: cli, cfg: cfg}, nil
+	return &Docker{cli: cli, cfg: cfg, names: nameLocks{locks: map[string]*nameLock{}}}, nil
 }
 
 func checkHost(info system.Info, runtime string) error {
@@ -128,8 +127,7 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 	if err := d.pull(ctx, cfg.Image); err != nil {
 		return Status{}, fmt.Errorf("%w: %w", ErrPull, err)
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	defer d.names.lock(j.Name)()
 	old, err := d.cli.ContainerInspect(ctx, prefix+j.Name)
 	switch {
 	case err == nil:
@@ -245,8 +243,7 @@ func (d *Docker) List(ctx context.Context) ([]Status, error) {
 }
 
 func (d *Docker) Kill(ctx context.Context, st Status) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	defer d.names.lock(st.Name)()
 	cur, err := d.get(ctx, st.ID)
 	if err != nil {
 		return err
