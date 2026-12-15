@@ -217,9 +217,8 @@ func (d *Docker) discard(id string) {
 
 // settle finishes a replace that stopped before its rename. A next-hive-<name>
 // of this job that is running, or has run and exited, takes the name; one that
-// never started is removed. held
-// is true when the name belongs to a container that is not this job's.
-// The caller holds the name lock.
+// never started is removed. held is true when the name belongs to a container
+// that is not this job's. The caller holds the name lock.
 func (d *Docker) settle(ctx context.Context, name string) (held bool, err error) {
 	next, err := d.cli.ContainerInspect(ctx, nextPrefix+name)
 	if client.IsErrNotFound(err) {
