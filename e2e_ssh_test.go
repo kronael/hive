@@ -100,6 +100,32 @@ func TestSSH(t *testing.T) {
 			must(t, "kill", "-9", must(t, "ps", "-o", "ppid=", "-p", pid))
 		})
 	})
+	t.Run("audit_line", func(t *testing.T) {
+		since := time.Now().Add(-time.Second)
+		if got, code := idA.run(nil, "hello", "echo", "audited"); got != "audited" || code != 0 {
+			t.Fatalf("echo: %q (exit %d)", got, code)
+		}
+		err := waitFor(30*time.Second, func() error {
+			for _, m := range journal(t, since, "hive") {
+				msg, _ := m["MESSAGE"].(string)
+				var rec map[string]any
+				if json.Unmarshal([]byte(msg), &rec) != nil || rec["msg"] != "job_enter" || rec["command"] != "echo audited" {
+					continue
+				}
+				if fmt.Sprint(m["SYSLOG_FACILITY"]) != "19" || rec["owner"] != "a" || rec["job"] != "hello" {
+					return fmt.Errorf("audit line: facility %v, %s", m["SYSLOG_FACILITY"], msg)
+				}
+				if ppid, _ := rec["ppid"].(float64); ppid < 2 {
+					return fmt.Errorf("audit line lacks ppid: %s", msg)
+				}
+				return nil
+			}
+			return fmt.Errorf("no job_enter line since the test began")
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("other_host_key", func(t *testing.T) {
 		other := keygen(t, t.TempDir())
 		pub, err := os.ReadFile(other + ".pub")

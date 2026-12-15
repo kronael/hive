@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"log/syslog"
 	"net"
 	"net/http"
 	"os"
@@ -121,6 +122,12 @@ func enter(ctx context.Context, owner string) error {
 	if err != nil {
 		return err
 	}
+	name, command, _ := strings.Cut(original, " ")
+	audit, err := syslog.New(syslog.LOG_INFO|syslog.LOG_LOCAL3, "hive")
+	if err != nil {
+		return err
+	}
+	slog.New(slog.NewJSONHandler(audit, nil)).Info("job_enter", "owner", owner, "job", name, "command", command, "ppid", os.Getppid())
 	runtime.LockOSThread()
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_PDEATHSIG, uintptr(syscall.SIGKILL), 0); errno != 0 {
 		return errno
