@@ -1,7 +1,8 @@
 [Unit]
 Description=Docker service hivebox-registry
 After=docker.service hive-firewall.service
-Wants=docker.service hive-firewall.service
+Wants=docker.service
+Requires=hive-firewall.service
 StartLimitIntervalSec=0
 
 [Service]

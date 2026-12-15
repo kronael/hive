@@ -19,13 +19,20 @@ which the role writes once.
 The [registry unit](box/hivebox-registry.service) exposes host pulls on loopback.
 The [firewall unit](box/hive-firewall.service) loads [`box/hive.nft`](box/hive.nft),
 table `inet hive`, before `docker.service` starts, so the rules exist before
-dockerd restarts any job. The box units want it. The rules:
+dockerd restarts any job. The box units require it, so hive, Caddy and the registry
+stay down without the rules. The rules:
 
 - No host process with uid other than 0 reaches the registry, at `127.0.0.1:5000`
   or at its bridge address. The first rule matches the conntrack original
   destination, so it holds whether docker-proxy or a DNAT rule serves the port;
   the second matches the output interface `hivebox`.
 - Forwarded traffic into `hivebox` on port 5000 from any other interface is dropped.
+- Forwarded traffic from the `hive` bridge to any other interface is dropped when
+  its destination is in 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
+  172.16.0.0/12 or 192.168.0.0/16. Jobs keep their public egress and each other.
+- New connections from host processes with uid other than 0 into the `hive` bridge
+  are rejected, so a host user cannot reach a job's port. Caddy joins the bridge
+  and dockerd runs as root.
 - New connections from the `hive` bridge to the host are dropped, except TCP 80
   and 443. docker's DNAT skips traffic from that bridge, so those two reach
   docker-proxy through the host address and jobs can fetch the box's public URLs.
@@ -237,8 +244,7 @@ and `ansible/roles/hive/tasks/main.yml`.
 
 ## Upgrade restarts
 
-A changed unit file restarts that unit. The resolver file restarts hive and the
-Caddyfile restarts Caddy. A changed SSH drop-in reloads sshd. Changes to Docker's
+A changed unit file restarts that unit. The Caddyfile restarts Caddy. A changed SSH drop-in reloads sshd. Changes to Docker's
 daemon configuration restart Docker and can interrupt jobs. Restarting hive alone
 leaves jobs running.
 

@@ -5,7 +5,12 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
 ## Network and name ownership
 
 - **HIVE-SHARED-NETWORK** (HIGH, design) — Jobs share network `hive`, reach
-  each other's ports by IP and have open internet egress (`containerSpec`).
+  each other's ports by IP and have internet egress (`containerSpec`).
+  `box/hive.nft` drops their traffic to private, shared, link-local and
+  loopback ranges outside the bridge, so they cannot reach the LAN or a cloud
+  metadata service. They still leave through the host's public address, which
+  an IP allowlist that trusts the host accepts. Host processes with uid other
+  than 0 cannot open connections to them.
   See [job DNS](ARCHITECTURE.md#a-nomad-job-becomes-one-container).
   Owner decision. no test — design.
   **Options:** (a) shared network with open egress, (b) per-owner networks
@@ -49,11 +54,6 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   `/srv/key` or `/srv/run` owned by `hive` when `common` has not created it
   first (minsrv `ansible/roles/hive/tasks/main.yml`). Owner decision. no test — ops.
   **Options:** (a) run `common` first, (b) the role requires the parents.
-  **Default if nothing is decided:** (a).
-- **ROLE-PORT-RACE** (LOW, ops) — The role inspects a box container, then runs
-  `docker port`. A crash-looping `--rm` box container that vanishes between the
-  two tasks fails the role. Rerun it. Owner decision. no test — ops.
-  **Options:** (a) rerun, (b) tolerate a missing container.
   **Default if nothing is decided:** (a).
 - **ROLE-FAILED-UNIT** (LOW, ops) — A box unit in the failed (start-limit) state
   with an unlabelled container makes the role refuse instead of repairing
@@ -202,6 +202,15 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
 
 ## Operations
 
+- **OPS-FIREWALL-UNGUARDED** (MED, ops) — The box units require
+  `hive-firewall.service`, but `docker.service` does not. If `nft -f` fails at
+  boot, dockerd still starts and restarts the jobs without the rules. An
+  `nft flush ruleset` leaves `hive-firewall` active and the table gone until
+  the unit restarts, and nothing reports it (`box/hive-firewall.service`).
+  Owner decision. no test — ops.
+  **Options:** (a) operators watch the unit and the table, (b) a drop-in makes
+  `docker.service` require the unit, which the role would install.
+  **Default if nothing is decided:** (a).
 - **OPS-HEALTH-SHALLOW** (MED, ops) — `/health` answers 200 without checking
   docker, the registry or authd (`api/api.go`). Owner decision. no test — ops.
   **Options:** (a) use `/health` as liveness only, (b) check dependencies.

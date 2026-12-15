@@ -418,12 +418,44 @@ func firewallOnce(t *testing.T) {
 		t.Fatalf("table inet hive exists %d times", n)
 	}
 	rules := must(t, "nft", "list", "table", "inet", "hive")
-	for rule, want := range map[string]int{"reject with tcp reset": 2, "drop": 2, "ct state new accept": 1} {
+	for rule, want := range map[string]int{"reject with tcp reset": 2, "drop": 3, "ct state new accept": 1} {
 		if n := strings.Count(rules, rule); n != want {
 			t.Fatalf("%q appears %d times in the firewall, want %d:\n%s", rule, n, want, rules)
 		}
 	}
 	registryReach(t)
+}
+
+// privateServer listens on port 8080 of a private address that traffic from
+// this host reaches only by forwarding, and returns the address.
+func privateServer(t *testing.T) string {
+	t.Helper()
+	must(t, "ip", "netns", "add", "hvpriv")
+	t.Cleanup(func() { _, _ = sh("", "ip", "netns", "del", "hvpriv"); _, _ = sh("", "ip", "link", "del", "hvprivh") })
+	must(t, "ip", "link", "add", "hvprivh", "type", "veth", "peer", "name", "hvprivp")
+	must(t, "ip", "link", "set", "hvprivp", "netns", "hvpriv")
+	must(t, "ip", "addr", "add", "10.99.1.1/24", "dev", "hvprivh")
+	must(t, "ip", "link", "set", "hvprivh", "up")
+	in := func(args ...string) string {
+		return must(t, "ip", append([]string{"netns", "exec", "hvpriv"}, args...)...)
+	}
+	in("ip", "addr", "add", "10.99.1.2/24", "dev", "hvprivp")
+	in("ip", "link", "set", "hvprivp", "up")
+	in("ip", "route", "add", "default", "via", "10.99.1.1")
+	must(t, "sysctl", "-w", "net.ipv4.ip_forward=1")
+	srv := exec.Command("ip", "netns", "exec", "hvpriv", "socat", "TCP-LISTEN:8080,fork,reuseaddr", "SYSTEM:true")
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
+	reach := func() error {
+		_, err := sh("", "socat", "-u", "/dev/null", "TCP:10.99.1.2:8080,connect-timeout=3")
+		return err
+	}
+	if err := waitFor(20*time.Second, reach); err != nil {
+		t.Fatalf("the host cannot reach the private server: %v", err)
+	}
+	return "10.99.1.2"
 }
 
 // leaveReplace puts a job in the state of a hive that stopped between starting
@@ -652,6 +684,45 @@ func TestBox(t *testing.T) {
 		b.waitURL(t, "hello", "hello")
 	})
 
+	t.Run("Jobs/private_egress_dropped", func(t *testing.T) {
+		addr := privateServer(t)
+		b.killLater(t, "peer")
+		b.run(t, a, "peer", job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
+		b.waitURL(t, "peer", "hello")
+		nc := func(target, port string, from ...string) error {
+			args := append(append([]string{}, from...), "nc", "-z", "-w", "3", target, port)
+			_, err := sh("", "docker", args...)
+			return err
+		}
+		if err := nc(addr, "8080", "run", "--rm", "--network", "bridge", "busybox:1"); err != nil {
+			t.Fatalf("a container on the default bridge cannot reach the private server; the check below proves nothing: %v", err)
+		}
+		peer := must(t, "docker", "inspect", "-f", "{{.NetworkSettings.Networks.hive.IPAddress}}", "hive-peer")
+		if err := nc(peer, "8080", "exec", "hive-hello"); err != nil {
+			t.Fatalf("a job cannot reach another job at %s: %v", peer, err)
+		}
+		if err := nc(addr, "8080", "exec", "hive-hello"); err == nil {
+			t.Fatalf("a job reaches the private address %s", addr)
+		}
+	})
+	t.Run("Jobs/host_users_blocked", func(t *testing.T) {
+		ip := must(t, "docker", "inspect", "-f", "{{.NetworkSettings.Networks.hive.IPAddress}}", "hive-hello")
+		curl := []string{"curl", "-sS", "-m", "5", "-o", "/dev/null", "http://" + ip + ":8080/"}
+		if _, err := sh("", curl[0], curl[1:]...); err != nil {
+			t.Fatalf("root cannot reach the job at %s: %v", ip, err)
+		}
+		if out, err := asNobody(curl...); err == nil {
+			t.Fatalf("a non-root user reaches the job at %s: %q", ip, out)
+		}
+	})
+	t.Run("Units/require_firewall", func(t *testing.T) {
+		for _, unit := range []string{"hive", "hivebox-proxy", "hivebox-registry"} {
+			if got := must(t, "systemctl", "show", "-p", "Requires", "--value", unit); !strings.Contains(got, "hive-firewall.service") {
+				t.Fatalf("%s requires %q, want hive-firewall.service", unit, got)
+			}
+		}
+	})
+
 	t.Run("Jobs/replace_settled_by_run", func(t *testing.T) {
 		old := b.leaveReplace(t, "settlerun")
 		b.run(t, a, "settlerun", job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
@@ -809,5 +880,13 @@ func TestBox(t *testing.T) {
 		}
 		firewallOnce(t)
 		b.waitURL(t, "hello", "hello")
+	})
+	t.Run("Role/socket_directory_recreated", func(t *testing.T) {
+		must(t, "systemctl", "stop", "hive")
+		must(t, "rmdir", "/srv/run/hive")
+		must(t, "env", "ANSIBLE_ROLES_PATH=/src/minsrv/ansible/roles", "ansible-playbook", "-c", "local", "-i", "localhost,", "/src/hive/e2e/box.yml")
+		if err := b.waitHealth(); err != nil {
+			t.Fatalf("the proxy does not reach hive after the role recreated its socket directory: %v", err)
+		}
 	})
 }
