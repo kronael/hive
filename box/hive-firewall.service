@@ -8,4 +8,4 @@ RemainAfterExit=yes
 ExecStart=/usr/sbin/nft -f /etc/hive/hive.nft
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target
