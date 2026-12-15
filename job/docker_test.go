@@ -1,10 +1,12 @@
 package job
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -373,15 +375,42 @@ func TestDocker(t *testing.T) {
 		}
 	})
 
+	t.Run("settle keeps a next that ran and exited", func(t *testing.T) {
+		j := Job{Name: testPrefix + "ran", Owner: testOwner, Image: "acme/busybox:1", Cmd: longCmd, Restart: true}
+		cur, err := d.Run(ctx, j)
+		must(t, err)
+		cfg, host := containerSpec(j, d.cfg)
+		must(t, cli.ContainerRename(ctx, cur.ID, nextPrefix+j.Name))
+		old, err := cli.ContainerCreate(ctx, cfg, host, nil, nil, prefix+j.Name)
+		must(t, err)
+		must(t, cli.ContainerStop(ctx, cur.ID, container.StopOptions{}))
+		must(t, d.Settle(ctx))
+		got, err := d.Get(ctx, j.Name)
+		must(t, err)
+		if got.ID != cur.ID || got.State != "exited" {
+			t.Errorf("job after settle: %+v, want %s exited", got, cur.ID)
+		}
+		if _, err := cli.ContainerInspect(ctx, old.ID); !client.IsErrNotFound(err) {
+			t.Errorf("old container still there: %v", err)
+		}
+	})
+
 	t.Run("foreign next container is held", func(t *testing.T) {
 		stray, err := cli.ContainerCreate(ctx, &container.Config{Image: "busybox:1"}, nil, nil, nil, nextPrefix+testPrefix+"foreign")
 		must(t, err)
 		if _, err := d.Run(ctx, Job{Name: testPrefix + "foreign", Owner: testOwner, Image: "acme/busybox:1"}); !errors.Is(err, ErrHeld) {
 			t.Fatalf("Run = %v, want ErrHeld", err)
 		}
+		var logged bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+		defer slog.SetDefault(prev)
 		must(t, d.Settle(ctx))
 		if _, err := cli.ContainerInspect(ctx, stray.ID); err != nil {
 			t.Errorf("foreign container after Run and Settle: %v", err)
+		}
+		if !strings.Contains(logged.String(), nextPrefix+testPrefix+"foreign") {
+			t.Errorf("Settle logged %q, want a line naming the refused container", logged.String())
 		}
 	})
 

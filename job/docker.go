@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -213,8 +214,9 @@ func (d *Docker) discard(id string) {
 	// the leftover is not a job, and the next run of the name removes it
 }
 
-// settle finishes a replace that stopped before its rename. A running
-// next-hive-<name> of this job takes the name; a stopped one is removed. held
+// settle finishes a replace that stopped before its rename. A next-hive-<name>
+// of this job that is running, or has run and exited, takes the name; one that
+// never started is removed. held
 // is true when the name belongs to a container that is not this job's.
 // The caller holds the name lock.
 func (d *Docker) settle(ctx context.Context, name string) (held bool, err error) {
@@ -237,7 +239,7 @@ func (d *Docker) settle(ctx context.Context, name string) (held bool, err error)
 	}
 	ctx, cancel := finish(ctx)
 	defer cancel()
-	if !next.State.Running {
+	if started, _ := time.Parse(time.RFC3339Nano, next.State.StartedAt); !next.State.Running && started.IsZero() {
 		return false, d.remove(ctx, next.ID)
 	}
 	old, err := d.cli.ContainerInspect(ctx, prefix+name)
@@ -269,8 +271,12 @@ func (d *Docker) Settle(ctx context.Context) error {
 			}
 			func() {
 				defer d.names.lock(name)()
-				if _, err := d.settle(ctx, name); err != nil {
+				held, err := d.settle(ctx, name)
+				if err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", name, err))
+				}
+				if held {
+					slog.Warn("settle refused", "container", nextPrefix+name)
 				}
 			}()
 		}

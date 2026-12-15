@@ -83,8 +83,8 @@ before removing the volume and releasing the name.
 
 One settle step, under the name lock, finishes a replace that stopped early. A
 `next-hive-<name>` with label `hive.job=<name>` and the owner of the volume
-`hive-<name>` takes the name when it runs (the old container is removed first)
-and is removed when it does not. Run and Kill settle first, and hive settles
+`hive-<name>` takes the name when it is running or has started and exited (the
+old container is removed first) and is removed when it never started. Run and Kill settle first, and hive settles
 every `next-hive-*` container at startup. Any other container named
 `next-hive-<name>` is never touched, and Run answers 409 held. Hive waits up to
 `job.FinishTime` plus 10 seconds on shutdown and the unit allows 60, so a
