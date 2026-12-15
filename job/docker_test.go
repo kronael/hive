@@ -326,6 +326,24 @@ func TestDocker(t *testing.T) {
 		}
 	})
 
+	t.Run("failed start keeps the job", func(t *testing.T) {
+		before, err := d.Get(ctx, testPrefix+"keep")
+		must(t, err)
+		bad := keep
+		bad.Cmd = []string{"/nonexistent"}
+		if _, err := d.Run(ctx, bad); !errors.Is(err, ErrStart) {
+			t.Fatalf("Run = %v, want ErrStart", err)
+		}
+		got, err := d.Get(ctx, testPrefix+"keep")
+		must(t, err)
+		if got.ID != before.ID || got.State != "running" {
+			t.Errorf("job after failed replace: %+v, want id %s running", got, before.ID)
+		}
+		if _, err := cli.ContainerInspect(ctx, nextPrefix+testPrefix+"keep"); !client.IsErrNotFound(err) {
+			t.Errorf("next container still there: %v", err)
+		}
+	})
+
 	t.Run("other owner is held", func(t *testing.T) {
 		other := keep
 		other.Owner = testOther

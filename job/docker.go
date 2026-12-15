@@ -24,19 +24,21 @@ import (
 )
 
 const (
-	prefix      = "hive-"
-	labelJob    = "hive.job"
-	labelOwner  = "hive.owner"
-	runtimeArg  = "--overlay2=root:memory,size=64m"
-	dataPath    = "/data"
-	resolvPath  = "/etc/hive/resolv.conf"
-	memoryBytes = 512 << 20
-	pidsLimit   = 512
-	nanoCPUs    = 1e9
-	logDriver   = "syslog"
-	logFacility = "local3"
-	maxLogBytes = 1 << 20
-	finishTime  = 30 * time.Second
+	prefix       = "hive-"
+	nextPrefix   = "next-hive-"
+	labelJob     = "hive.job"
+	labelOwner   = "hive.owner"
+	runtimeArg   = "--overlay2=root:memory,size=64m"
+	dataPath     = "/data"
+	resolvPath   = "/etc/hive/resolv.conf"
+	memoryBytes  = 512 << 20
+	pidsLimit    = 512
+	nanoCPUs     = 1e9
+	logDriver    = "syslog"
+	logFacility  = "local3"
+	maxLogBytes  = 1 << 20
+	finishTime   = 30 * time.Second
+	discardTries = 5
 )
 
 type Config struct {
@@ -146,17 +148,36 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 	}
 	ctx, cancel := finish(ctx)
 	defer cancel()
-	if old.ContainerJSONBase != nil {
+	next := nextPrefix + j.Name
+	// a next container left by a crashed replace; the create below fails if it stays
+	_ = d.remove(ctx, next)
+	created, err := d.cli.ContainerCreate(ctx, cfg, host, nil, nil, next)
+	if err != nil {
+		return Status{}, fmt.Errorf("%w: %w", ErrStart, err)
+	}
+	replaced := old.ContainerJSONBase != nil
+	if replaced {
+		if err := d.cli.ContainerStop(ctx, old.ID, container.StopOptions{}); err != nil {
+			d.discard(ctx, created.ID)
+			return Status{}, err
+		}
+	}
+	if err := d.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
+		d.discard(ctx, created.ID)
+		if replaced && old.State.Running {
+			if rerr := d.cli.ContainerStart(ctx, old.ID, container.StartOptions{}); rerr != nil {
+				return Status{}, fmt.Errorf("%w: %w (the old job did not restart: %v)", ErrStart, err, rerr)
+			}
+		}
+		return Status{}, fmt.Errorf("%w: %w", ErrStart, err)
+	}
+	if replaced {
 		if err := d.remove(ctx, old.ID); err != nil {
 			return Status{}, err
 		}
 	}
-	created, err := d.cli.ContainerCreate(ctx, cfg, host, nil, nil, prefix+j.Name)
-	if err != nil {
-		return Status{}, fmt.Errorf("%w: %w", ErrStart, err)
-	}
-	if err := d.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
-		return Status{}, fmt.Errorf("%w: %w", ErrStart, err)
+	if err := d.cli.ContainerRename(ctx, created.ID, prefix+j.Name); err != nil {
+		return Status{}, err
 	}
 	return d.get(ctx, created.ID)
 }
@@ -176,6 +197,16 @@ func finish(ctx context.Context) (context.Context, context.CancelFunc) {
 
 func (d *Docker) remove(ctx context.Context, id string) error {
 	return d.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true})
+}
+
+func (d *Docker) discard(ctx context.Context, id string) {
+	for range discardTries {
+		if d.remove(ctx, id) == nil {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	// the leftover is not a job, and the next run of the name removes it
 }
 
 func (d *Docker) Get(ctx context.Context, name string) (Status, error) {
