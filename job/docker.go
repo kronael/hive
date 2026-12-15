@@ -376,6 +376,28 @@ func (d *Docker) Kill(ctx context.Context, st Status) error {
 	return d.cli.VolumeRemove(ctx, prefix+cur.Name, false)
 }
 
+// Execs counts the running execs of the container id.
+func (d *Docker) Execs(ctx context.Context, id string) (int, error) {
+	c, err := d.cli.ContainerInspect(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, e := range c.ExecIDs {
+		x, err := d.cli.ContainerExecInspect(ctx, e)
+		if client.IsErrNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if x.Running {
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (d *Docker) Logs(ctx context.Context, id string, tail int) (string, error) {
 	if _, err := d.get(ctx, id); err != nil {
 		return "", err

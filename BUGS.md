@@ -184,11 +184,15 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
   **Options:** (a) keep the full command, (b) log its first word.
   **Default if nothing is decided:** (a).
 - **SSH-ORPHAN-COMMAND** (MED, design) — A command started by a session that
-  then disconnects keeps running inside the job and counts against its 512
-  processes, so a parent can fill a child's job this way (`api/enter.go`).
-  Owner decision. no test — design.
-  **Options:** (a) the job's own limits bound it, (b) run the command under a
-  timeout or kill the exec on disconnect. **Default if nothing is decided:** (a).
+  then disconnects keeps running as an exec of the job until it exits, or the
+  job is rerun or killed. Each orphan costs about 3.9 MB and 2 tasks of
+  `containerd.service`, outside the job's cgroup and its 512 processes.
+  `hive enter` refuses `too many sessions` (exit 1, audit line with `err`) when
+  the job has 16 running execs, which bounds one job at about 63 MB; the number
+  of jobs per owner is not capped ([JOB-OWNER-QUOTA](#resources-and-storage))
+  (`api/enter.go`, `TestSessionCap`). Owner decision.
+  **Options:** (a) the cap bounds it, (b) run the command under a timeout or
+  kill the exec on disconnect. **Default if nothing is decided:** (a).
 - **SSH-USER-SLICE** (LOW, ops) — With `pam_systemd`, the host processes of
   `docker exec` sessions may run in the `user-<uid>.slice` of `hive`, which
   has its own `TasksMax`, instead of the sshd service cgroup. Not tested on a

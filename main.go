@@ -126,7 +126,7 @@ func enter(ctx context.Context, owner string) error {
 	}
 	audit := slog.New(slog.NewJSONHandler(syslogger, nil)).With("owner", owner, "job", name, "command", command,
 		"ppid", parent, "ssh_connection", os.Getenv("SSH_CONNECTION"))
-	argv, err := api.EnterCommand(ctx, docker.Get, owner, original, tty)
+	argv, err := api.EnterCommand(ctx, docker, owner, name, command, tty)
 	if err != nil {
 		audit.Warn("job_enter", "err", err.Error())
 		return err

@@ -4,28 +4,40 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/kronael/hive/job"
 )
+
+type fakeEnter struct {
+	jobs  map[string]job.Status
+	boom  error
+	execs map[string]int
+}
+
+func (f fakeEnter) Get(_ context.Context, name string) (job.Status, error) {
+	if name == "boom" {
+		return job.Status{}, f.boom
+	}
+	st, ok := f.jobs[name]
+	if !ok {
+		return job.Status{}, job.ErrNotFound
+	}
+	return st, nil
+}
+
+func (f fakeEnter) Execs(_ context.Context, id string) (int, error) { return f.execs[id], nil }
 
 func TestEnter(t *testing.T) {
 	jobs := map[string]job.Status{
 		"web":   {ID: "c1", Name: "web", Owner: "acme/team"},
 		"other": {ID: "c2", Name: "other", Owner: "acme2"},
 		"deep":  {ID: "c3", Name: "deep", Owner: "acme/team/sub"},
+		"busy":  {ID: "c4", Name: "busy", Owner: "acme/team"},
 	}
 	boom := errors.New("docker down")
-	get := func(_ context.Context, name string) (job.Status, error) {
-		if name == "boom" {
-			return job.Status{}, boom
-		}
-		st, ok := jobs[name]
-		if !ok {
-			return job.Status{}, job.ErrNotFound
-		}
-		return st, nil
-	}
+	store := fakeEnter{jobs: jobs, boom: boom, execs: map[string]int{"c1": MaxSessions - 1, "c2": MaxSessions, "c4": MaxSessions + 3}}
 	docker := "/usr/bin/docker"
 	cases := []struct {
 		name     string
@@ -51,11 +63,14 @@ func TestEnter(t *testing.T) {
 		{"bad owner", "Acme", "web", false, nil, "invalid owner"},
 		{"empty owner", "", "web", false, nil, "invalid owner"},
 		{"owner with dotdot", "acme/../x", "web", false, nil, "invalid owner"},
+		{"full job", "acme2", "other", false, nil, "too many sessions"},
+		{"over full job", "acme/team", "busy", false, nil, "too many sessions"},
 		{"store failure", "acme/team", "boom", false, nil, "docker down"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := EnterCommand(t.Context(), get, c.owner, c.original, c.tty)
+			name, command, _ := strings.Cut(c.original, " ")
+			got, err := EnterCommand(t.Context(), store, c.owner, name, command, c.tty)
 			if c.err != "" {
 				if err == nil || err.Error() != c.err {
 					t.Fatalf("err = %v, want %q", err, c.err)

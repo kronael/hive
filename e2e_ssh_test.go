@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kronael/hive/api"
 	"github.com/kronael/hive/job"
 )
 
@@ -396,6 +397,61 @@ func TestBudget(t *testing.T) {
 	fmt.Printf("budget start_ms_p50=%d\n", p50)
 	if p50 > startP50ms {
 		t.Errorf("start_ms_p50=%d over %d", p50, startP50ms)
+	}
+}
+
+func TestSessionCap(t *testing.T) {
+	b := setup(t)
+	a := b.tok["a.token"]
+	idA := b.issue(t, a)
+	b.killLater(t, "cap")
+	spec := job.Job{Image: "a/hello:1", Cmd: []string{"sh", "-c", hello}, Restart: true}
+	b.run(t, a, "cap", spec)
+	var sessions []*exec.Cmd
+	for i := range api.MaxSessions {
+		cmd := idA.cmd(nil, "cap", "sleep", "100000")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		sessions = append(sessions, cmd)
+		// sshd drops unauthenticated connections past MaxStartups, so open one at a time
+		err := waitFor(30*time.Second, func() error {
+			if got := must(t, "docker", "inspect", "-f", "{{len .ExecIDs}}", "hive-cap"); got != strconv.Itoa(i+1) {
+				return fmt.Errorf("%s execs, want %d", got, i+1)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, c := range sessions {
+			_ = c.Process.Kill()
+			_ = c.Wait()
+		}
+	})
+	refused := func() error {
+		out, code := idA.run(nil, "cap", "true")
+		if code != 1 || !strings.Contains(out, "too many sessions") {
+			return fmt.Errorf("17th session: %q (exit %d), want too many sessions (exit 1)", out, code)
+		}
+		return nil
+	}
+	if err := refused(); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range sessions {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+	}
+	time.Sleep(5 * time.Second)
+	if err := refused(); err != nil {
+		t.Fatalf("after the clients left: %v", err)
+	}
+	b.run(t, a, "cap", spec)
+	if out, code := idA.run(nil, "cap", "echo", "again"); out != "again" || code != 0 {
+		t.Fatalf("session after a rerun: %q (exit %d)", out, code)
 	}
 }
 

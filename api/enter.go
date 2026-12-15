@@ -3,26 +3,41 @@ package api
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"github.com/kronael/hive/auth"
 	"github.com/kronael/hive/job"
 )
 
-func EnterCommand(ctx context.Context, get func(context.Context, string) (job.Status, error), owner, original string, tty bool) ([]string, error) {
+// MaxSessions is the most running execs a job takes from `hive enter`. An exec
+// whose session ended keeps running, so the count bounds what such orphans
+// cost the host.
+const MaxSessions = 16
+
+type Enterable interface {
+	Get(ctx context.Context, name string) (job.Status, error)
+	Execs(ctx context.Context, id string) (int, error)
+}
+
+func EnterCommand(ctx context.Context, jobs Enterable, owner, name, command string, tty bool) ([]string, error) {
 	if !auth.ValidOwner(owner) {
 		return nil, errors.New("invalid owner")
 	}
-	name, command, _ := strings.Cut(original, " ")
 	if name == "" {
 		return nil, errors.New("no job given")
 	}
-	st, err := get(ctx, name)
+	st, err := jobs.Get(ctx, name)
 	if errors.Is(err, job.ErrNotFound) || err == nil && !auth.Owns(owner, st.Owner) {
 		return nil, job.ErrNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	n, err := jobs.Execs(ctx, st.ID)
+	if err != nil {
+		return nil, err
+	}
+	if n >= MaxSessions {
+		return nil, errors.New("too many sessions")
 	}
 	argv := []string{"/usr/bin/docker", "exec", "-i"}
 	if tty {

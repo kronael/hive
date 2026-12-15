@@ -181,7 +181,8 @@ extension `permit-pty`. The agent pins the host key returned over TLS.
 
 The [sshd drop-in](box/sshd_hive.conf) confines login to the hive CA.
 The owner grammar keeps the forced command's argument literal. `hive enter`
-rechecks owner and job, writes one `job_enter` line to syslog facility `local3`
+rechecks owner and job, refuses `too many sessions` when the job has 16 running
+execs, writes one `job_enter` line to syslog facility `local3`
 with the owner, job, command, parent pid and `SSH_CONNECTION`, then replaces itself with
 `docker exec` by ID for `sh` or `sh -c <command>`. `SSH_CONNECTION` holds the client
 port that sshd's `Accepted publickey ... port N` line names. A refusal writes the same
