@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -118,9 +119,35 @@ func TestSSH(t *testing.T) {
 				if ppid, _ := rec["ppid"].(float64); ppid < 2 {
 					return fmt.Errorf("audit line lacks ppid: %s", msg)
 				}
+				conn := strings.Fields(fmt.Sprint(rec["ssh_connection"]))
+				if len(conn) != 4 {
+					return fmt.Errorf("audit line lacks ssh_connection: %s", msg)
+				}
+				if !strings.Contains(must(t, "journalctl", "-u", "ssh", "--no-pager", "--since", "@"+strconv.FormatInt(since.Unix(), 10)), "Accepted publickey for hive from "+conn[0]+" port "+conn[1]+" ") {
+					return fmt.Errorf("no sshd accept line for %v", conn)
+				}
 				return nil
 			}
 			return fmt.Errorf("no job_enter line since the test began")
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("audit_refusal", func(t *testing.T) {
+		since := time.Now().Add(-time.Second)
+		if _, code := idA.run(nil, "nojob", "true"); code == 0 {
+			t.Fatal("enter of a missing job succeeded")
+		}
+		err := waitFor(30*time.Second, func() error {
+			for _, m := range journal(t, since, "hive") {
+				msg, _ := m["MESSAGE"].(string)
+				var rec map[string]any
+				if json.Unmarshal([]byte(msg), &rec) == nil && rec["msg"] == "job_enter" && rec["job"] == "nojob" && rec["err"] != nil && rec["ssh_connection"] != "" {
+					return nil
+				}
+			}
+			return fmt.Errorf("no job_enter refusal line since the test began")
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -369,5 +396,39 @@ func TestBudget(t *testing.T) {
 	fmt.Printf("budget start_ms_p50=%d\n", p50)
 	if p50 > startP50ms {
 		t.Errorf("start_ms_p50=%d over %d", p50, startP50ms)
+	}
+}
+
+// TestDisconnect runs last: its many unauthenticated hangups make sshd refuse
+// the source address for a while.
+func TestDisconnect(t *testing.T) {
+	b := setup(t)
+	idA := b.issue(t, b.tok["a.token"])
+	b.killLater(t, "disc")
+	b.run(t, b.tok["a.token"], "disc", job.Job{Image: "a/hello:1", Cmd: []string{"sh", "-c", hello}, Restart: true})
+	cid := must(t, "docker", "inspect", "-f", "{{.Id}}", "hive-disc")
+	var wg sync.WaitGroup
+	for w := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 25 {
+				cmd := idA.cmd(nil, "disc", "sleep", "60")
+				if cmd.Start() != nil {
+					continue
+				}
+				time.Sleep(time.Duration(50+(w*25+i)*3%550) * time.Millisecond)
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		}()
+	}
+	wg.Wait()
+	time.Sleep(5 * time.Second)
+	out, _ := sh("", "pgrep", "-f", "^/usr/bin/docker exec -i "+cid)
+	for _, pid := range strings.Fields(out) {
+		if ppid, _ := sh("", "ps", "-o", "ppid=", "-p", pid); strings.TrimSpace(ppid) == "1" {
+			t.Errorf("docker exec %s outlived its session", pid)
+		}
 	}
 }

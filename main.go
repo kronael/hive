@@ -112,25 +112,32 @@ func run(ctx context.Context, cfg config, jobs api.Jobs) error {
 }
 
 func enter(ctx context.Context, owner string) error {
+	parent := os.Getppid()
 	docker, err := job.NewDocker(ctx, dockerConfig())
 	if err != nil {
 		return err
 	}
 	_, tty := os.LookupEnv("SSH_TTY")
 	original := os.Getenv("SSH_ORIGINAL_COMMAND")
+	name, command, _ := strings.Cut(original, " ")
+	syslogger, err := syslog.New(syslog.LOG_INFO|syslog.LOG_LOCAL3, "hive")
+	if err != nil {
+		return err
+	}
+	audit := slog.New(slog.NewJSONHandler(syslogger, nil)).With("owner", owner, "job", name, "command", command,
+		"ppid", parent, "ssh_connection", os.Getenv("SSH_CONNECTION"))
 	argv, err := api.EnterCommand(ctx, docker.Get, owner, original, tty)
 	if err != nil {
+		audit.Warn("job_enter", "err", err.Error())
 		return err
 	}
-	name, command, _ := strings.Cut(original, " ")
-	audit, err := syslog.New(syslog.LOG_INFO|syslog.LOG_LOCAL3, "hive")
-	if err != nil {
-		return err
-	}
-	slog.New(slog.NewJSONHandler(audit, nil)).Info("job_enter", "owner", owner, "job", name, "command", command, "ppid", os.Getppid())
+	audit.Info("job_enter")
 	runtime.LockOSThread()
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_PDEATHSIG, uintptr(syscall.SIGKILL), 0); errno != 0 {
 		return errno
+	}
+	if parent == 1 || os.Getppid() != parent {
+		return errors.New("the session ended before the command started")
 	}
 	return syscall.Exec(argv[0], argv, os.Environ())
 }

@@ -176,6 +176,17 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
   Owner decision. no test — design.
   **Options:** (a) require images with `sh` for SSH, (b) add direct executable
   access. **Default if nothing is decided:** (a).
+- **SSH-AUDIT-COMMAND** (LOW, ops) — The `job_enter` line puts the whole
+  command in the journal, secrets typed in it included (`main.go::enter`).
+  Owner decision. no test — ops.
+  **Options:** (a) keep the full command, (b) log its first word.
+  **Default if nothing is decided:** (a).
+- **SSH-ORPHAN-COMMAND** (MED, design) — A command started by a session that
+  then disconnects keeps running inside the job and counts against its 512
+  processes, so a parent can fill a child's job this way (`api/enter.go`).
+  Owner decision. no test — design.
+  **Options:** (a) the job's own limits bound it, (b) run the command under a
+  timeout or kill the exec on disconnect. **Default if nothing is decided:** (a).
 - **SSH-USER-SLICE** (LOW, ops) — With `pam_systemd`, the host processes of
   `docker exec` sessions may run in the `user-<uid>.slice` of `hive`, which
   has its own `TasksMax`, instead of the sshd service cgroup. Not tested on a

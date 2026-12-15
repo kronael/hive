@@ -182,9 +182,12 @@ extension `permit-pty`. The agent pins the host key returned over TLS.
 The [sshd drop-in](box/sshd_hive.conf) confines login to the hive CA.
 The owner grammar keeps the forced command's argument literal. `hive enter`
 rechecks owner and job, writes one `job_enter` line to syslog facility `local3`
-with the owner, job, command and parent pid, then replaces itself with
-`docker exec` by ID for `sh` or `sh -c <command>`. It sets the parent-death signal
-`SIGKILL` first, so the CLI dies with its sshd session.
+with the owner, job, command, parent pid and `SSH_CONNECTION`, then replaces itself with
+`docker exec` by ID for `sh` or `sh -c <command>`. `SSH_CONNECTION` holds the client
+port that sshd's `Accepted publickey ... port N` line names. A refusal writes the same
+line with an `err` field. `hive enter` sets the parent-death signal `SIGKILL` first,
+so the CLI dies with its sshd session, and exits with an error when its parent
+is pid 1 (sshd's session already ended) or is no longer the pid it started under.
 A foreign or missing job gives `no such job` and exit 1.
 
 The optional SSH tunnel uses arizuko's folder egress policy in `egress/proxy.go`.
