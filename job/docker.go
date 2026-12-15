@@ -347,9 +347,12 @@ func (d *Docker) Kill(ctx context.Context, st Status) error {
 	if _, err := d.settle(ctx, st.Name); err != nil {
 		return err
 	}
-	cur, err := d.get(ctx, st.ID)
+	cur, err := d.Get(ctx, st.Name)
 	if err != nil {
 		return err
+	}
+	if cur.Owner != st.Owner {
+		return ErrNotFound
 	}
 	vol, err := d.cli.VolumeInspect(ctx, prefix+cur.Name)
 	noVolume := client.IsErrNotFound(err)
