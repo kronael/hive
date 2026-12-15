@@ -25,9 +25,9 @@ with `token issue bearer --aud` and the Go receiver checks in L481.
 Use Go 1.27.5 and Ansible on the controller. [Publish authd's key set](arizuko/README.md#publish-the-key-set).
 
 Point DNS for `hive.example.com` and `*.hive.example.com` at the server.
-Allow TCP 22, 80 and 443 inbound. Reserve 80 and 443 for Caddy.
+Allow TCP 22, 80 and 443 inbound. Reserve 80 and 443 for Caddy and 5000 for the registry.
 Allow outbound access to Debian mirrors, the [gVisor apt repository and signing key](ARCHITECTURE.md#each-service-in-the-box-has-one-job),
-Docker Hub for `caddy:2` and `registry:3`, Let's Encrypt and authd's key set.
+Docker Hub for `caddy:2.11.9` and `registry:3.1.4`, Let's Encrypt and authd's key set.
 Allow DNS and the [jobs' egress](BUGS.md#network-and-name-ownership).
 
 Run `dpkg --print-architecture` on the server. Use its result for the build

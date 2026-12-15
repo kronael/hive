@@ -19,6 +19,53 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   (`box/Caddyfile`). Owner decision. no test — design.
   **Options:** (a) release names on kill, (b) reserve names across deletion.
   **Default if nothing is decided:** (a).
+- **HIVE-LOOPBACK-ROOT** (MED, design) — Only uid 0 reaches the registry on
+  `127.0.0.1:5000` (`box/hivebox-registry.service`). Root on the host,
+  including root in a `--network host` container, reads and pushes any tenant's
+  images without credentials. Owner decision. Measured:
+  `e2e_test.go::TestBox/Registry/loopback_root_only` covers non-root only.
+  **Options:** (a) trust host root, (b) put registry credentials on the
+  loopback listener. **Default if nothing is decided:** (a).
+- **HIVE-COOKIE-SCOPE** (HIGH, design) — Every job is served under
+  `*.<domain>`, so one tenant's job can set a cookie for `.<domain>` that every
+  other tenant's job receives (`box/Caddyfile`). Owner decision. no test — design.
+  **Options:** (a) tenants treat the domain as one origin family, (b) serve
+  jobs from a public-suffix domain or a per-owner domain.
+  **Default if nothing is decided:** (a).
+- **TLS-CERT-BUDGET** (HIGH, ops) — Let's Encrypt limits new certificates per
+  registered domain, and every job name under `*.<domain>` takes one. No
+  per-owner cap on names exists, so one owner can exhaust the budget for all
+  (`box/Caddyfile`). Owner decision. no test — ops.
+  **Options:** (a) trust owners, (b) cap job names per owner, (c) a wildcard
+  certificate. **Default if nothing is decided:** (a).
+- **ROLE-VERSION-SKEW** (MED, ops) — The registry unit needs
+  `/etc/hive/registry.env`, which only the current role writes. An older role
+  applied with a newer `hive_src` installs a registry unit that fails to
+  start, and nothing checks that role and `hive_src` match (minsrv
+  `ansible/roles/hive/tasks/main.yml`). Owner decision. no test — ops.
+  **Options:** (a) apply the role and `hive_src` from the same revisions,
+  (b) the role asserts the units' needs. **Default if nothing is decided:** (a).
+- **ROLE-PARENT-OWNER** (LOW, ops) — The role's directory tasks create a missing
+  `/srv/key` or `/srv/run` owned by `hive` when `common` has not created it
+  first (minsrv `ansible/roles/hive/tasks/main.yml`). Owner decision. no test — ops.
+  **Options:** (a) run `common` first, (b) the role requires the parents.
+  **Default if nothing is decided:** (a).
+- **ROLE-PORT-RACE** (LOW, ops) — The role inspects a box container, then runs
+  `docker port`. A crash-looping `--rm` box container that vanishes between the
+  two tasks fails the role. Rerun it. Owner decision. no test — ops.
+  **Options:** (a) rerun, (b) tolerate a missing container.
+  **Default if nothing is decided:** (a).
+- **ROLE-FAILED-UNIT** (LOW, ops) — A box unit in the failed (start-limit) state
+  with an unlabelled container makes the role refuse instead of repairing
+  (minsrv `ansible/roles/hive/tasks/main.yml`). Owner decision. no test — ops.
+  **Options:** (a) the operator removes the container, (b) the role resets
+  the unit. **Default if nothing is decided:** (a).
+- **ROLE-FOREIGN-CONTAINER** (MED, ops) — The role's unlabelled-container check
+  trusts an active unit. A foreign container started under a box name while
+  its unit runs is taken as the box's (`ansible/roles/hive/tasks/main.yml` in
+  minsrv). Owner decision. no test — ops.
+  **Options:** (a) operators do not reuse box names, (b) compare container
+  IDs with the unit's. **Default if nothing is decided:** (a).
 
 ## Identity and credentials
 
@@ -92,6 +139,24 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
   **Options:** (a) rely on best-effort removal, (b) reconcile orphaned volumes.
   **Default if nothing is decided:** (a).
   [Moby removal](https://github.com/moby/moby/blob/v26.1.5/daemon/delete.go#L163-L174).
+- **JOB-LOG-FLOOD** (MED, ops) — Job output goes to the host journal through
+  the `syslog` log driver (`logDriver`). One job printing without limit
+  floods journald and rotates out every other service's lines. Owner decision.
+  no test — ops.
+  **Options:** (a) rely on journald's rate limit and size cap, (b) a log driver
+  with a per-job cap. **Default if nothing is decided:** (a).
+- **JOB-DISK-FILL** (HIGH, ops) — A job's `/data` volume and image layers are
+  uncapped. A small compressed layer can expand to gigabytes. Either can fill
+  `/var/lib/docker` for every tenant (`containerSpec`, `box/hivebox-registry.service`).
+  Not reproduced. Owner decision. no test — ops.
+  **Options:** (a) operator watches the disk, (b) per-owner storage quotas.
+  **Default if nothing is decided:** (a).
+- **JOB-UPGRADE-NO-RECREATE** (MED, ops) — An upgrade restarts hive and does
+  not recreate running jobs. A job keeps the CPU, DNS and log preset it was
+  created with until its next `job_run` (`containerSpec`, minsrv
+  `ansible/roles/hive/handlers/main.yml`). Owner decision. no test — ops.
+  **Options:** (a) resubmit jobs after an upgrade, (b) recreate jobs on
+  upgrade. **Default if nothing is decided:** (a).
 
 ## SSH sessions
 
@@ -104,3 +169,29 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
   Owner decision. no test — design.
   **Options:** (a) require images with `sh` for SSH, (b) add direct executable
   access. **Default if nothing is decided:** (a).
+- **SSH-USER-SLICE** (LOW, ops) — With `pam_systemd`, the host processes of
+  `docker exec` sessions may run in the `user-<uid>.slice` of `hive`, which
+  has its own `TasksMax`, instead of the sshd service cgroup. Not tested on a
+  host with logind (`api/enter.go`). Owner decision. no test — ops.
+  **Options:** (a) accept the slice limit as the host-wide cap, (b) set limits
+  for the slice. **Default if nothing is decided:** (a).
+
+## Operations
+
+- **OPS-HEALTH-SHALLOW** (MED, ops) — `/health` answers 200 without checking
+  docker, the registry or authd (`api/api.go`). Owner decision. no test — ops.
+  **Options:** (a) use `/health` as liveness only, (b) check dependencies.
+  **Default if nothing is decided:** (a).
+- **OPS-DOCKER-DAEMON-JSON** (MED, ops) — minsrv's `common` role writes
+  `/etc/docker/daemon.json` with the default log driver `none` and mode 0644.
+  Other containers created later lose their previous log driver
+  (`ansible/roles/common/templates/docker_daemon.json.j2` in minsrv).
+  Owner decision. no test — ops.
+  **Options:** (a) keep the shared file, (b) hive-only containers set their own
+  driver and the file keeps the host default. **Default if nothing is decided:** (a).
+- **OPS-RUNSC-PATCH** (MED, ops) — `gvisor_channel` accepts a date with a patch
+  wildcard and allows downgrades. A patch that passes hive's `--overlay2` check
+  can fail runed's checksum manifest (`ansible/roles/common/tasks/gvisor.yml`
+  in minsrv). Owner decision. no test — ops.
+  **Options:** (a) pin the full runsc version per host, (b) check the manifest
+  in the hive role. **Default if nothing is decided:** (a).

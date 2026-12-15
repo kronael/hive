@@ -13,9 +13,18 @@ authd keys ─► hive under systemd ─► dockerd ─► jobs under runsc
 SSH client ─► sshd ─► hive enter <owner> ─► docker exec ─► job
 ```
 
-Caddy joins the job and registry networks.
+Caddy joins the job and registry networks. The units pin `caddy:2.11.9` and
+`registry:3.1.4`. The registry reads its HTTP secret from `/etc/hive/registry.env`,
+which the role writes once.
 The [registry unit](box/hivebox-registry.service) exposes host pulls on loopback
-and installs a `DOCKER-USER` drop rule for forwarded traffic at startup.
+and installs two rules at startup: a `DOCKER-USER` drop for forwarded traffic and
+an `nft` output reject for connections to `127.0.0.1:5000` from any uid but 0
+(the rule matches the conntrack original destination, which docker's DNAT
+rewrites; the role installs `nftables`).
+The [proxy unit](box/hivebox-proxy.service) installs an `INPUT` drop for new
+connections from the `hive` bridge, so jobs cannot reach host services. Replies to
+connections the host opened, such as docker-proxy's to Caddy, still pass. Both networks have
+a bridge named after them, which the role asserts.
 
 ## Package flow and repository map
 
@@ -56,8 +65,13 @@ requires one repository component directly below the exact owner. For owner
 `acme/web`, use `acme/web/app:1`. Results omit submitted `env`.
 
 `job_run` drains the pull before replacing the container and keeps its volume.
-A mutex serializes run and kill. `job_kill` removes the container before
-removing the volume and releasing the name.
+A lock per job name serializes run and kill of one name. Different names never
+wait on each other. A replace creates the new container as `next-hive-<name>`,
+stops the old one, starts the new one, then removes the old one and renames the
+new one to `hive-<name>`. If the new one does not start, hive removes it,
+starts the old one again when it was running and returns the start error. Two
+containers never run on one `/data` volume. `job_kill` removes the container
+before removing the volume and releasing the name.
 
 Each job runs under `runsc` with 1 CPU, 512 MiB RAM, zero swap, a 512-process
 limit, all capabilities dropped and `no-new-privileges`. `containerSpec`
@@ -143,12 +157,15 @@ hive enter ─► validate owner ─► inspect job ─► check subtree ─► 
 
 The certificate names principal `hive` and uses `<sub> <owner>` as the key ID.
 It lasts 10 minutes or until the bearer expires, whichever comes first. It sets
-the critical forced command `hive enter <owner>` and the sole
+the critical forced command `exec /usr/local/bin/hive enter <owner>` and the sole
 extension `permit-pty`. The agent pins the host key returned over TLS.
 
 The [sshd drop-in](box/sshd_hive.conf) confines login to the hive CA.
 The owner grammar keeps the forced command's argument literal. `hive enter`
-rechecks owner and job, then calls `docker exec` by ID for `sh` or `sh -c <command>`.
+rechecks owner and job, writes one `job_enter` line to syslog facility `local3`
+with the owner, job, command and parent pid, then replaces itself with
+`docker exec` by ID for `sh` or `sh -c <command>`. It sets the parent-death signal
+`SIGKILL` first, so the CLI dies with its sshd session.
 A foreign or missing job gives `no such job` and exit 1.
 
 The optional SSH tunnel uses arizuko's folder egress policy in `egress/proxy.go`.
@@ -165,12 +182,13 @@ The optional SSH tunnel uses arizuko's folder egress policy in `egress/proxy.go`
 | Client | hive | Fingerprinting, node pools |
 | Namespaces and ACL tokens | The arizuko folder in the token | A separate identity system |
 | Consul, templates, Vault | Docker DNS for Caddy's job lookup, env at submit from arizuko secrets | Service mesh, secret store |
-| Deployments and updates | Remove the container, then start its replacement | Rolling, canary and blue-green deploys |
+| Deployments and updates | Replace the container, keeping the old one when the new one fails to start | Rolling, canary and blue-green deploys |
 | Host and CSI volumes | One docker volume per job at `/data`, kept across `job_run` | CSI and separate volume claims |
 | `alloc exec` and `alloc logs` | SSH and `job_logs` | Web UI, event stream |
 | Resources and bin packing | One memory, process and CPU preset | Per-job sizing, preemption, autoscaling |
 
-Jobs share a Docker network and reach each other's ports by IP. Jobs use the
+Jobs share the Docker network `hive` and reach each other's ports by IP. The host
+drops their traffic to itself. Jobs use the
 public resolvers in `box/resolv.conf` because runsc cannot reach Docker's
 resolver at `127.0.0.11`. Caddy still resolves job names via Docker DNS.
 
