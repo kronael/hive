@@ -47,7 +47,7 @@ test-e2e: e2e-host e2e-box
 	CGO_ENABLED=0 go test -c -o dist/e2e.test .
 	CGO_ENABLED=0 go test -c -o dist/job.test ./job
 	$(DOCKER) exec hive-e2e-host /src/hive/dist/job.test -test.v -test.timeout 30m -test.run TestDocker
-	$(DOCKER) exec hive-e2e-host /src/hive/dist/e2e.test -test.v -test.timeout 30m -test.run '$(RUN)'
+	$(DOCKER) exec -w /src/hive hive-e2e-host /src/hive/dist/e2e.test -test.v -test.timeout 30m -test.run '$(RUN)'
 	$(DOCKER) cp hive-e2e-host:/srv/data/hive/caddy/caddy/pki/authorities/local/root.crt dist/caddy-root.crt
 	curl -sf --cacert dist/caddy-root.crt \
 	  --resolve hello.hive.test:443:$$($(DOCKER) inspect -f '{{.NetworkSettings.IPAddress}}' hive-e2e-host) \
