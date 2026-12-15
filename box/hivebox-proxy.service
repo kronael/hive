@@ -10,6 +10,7 @@ TimeoutStartSec=infinity
 Restart=always
 
 ExecStartPre=-/bin/bash -c '/usr/bin/docker rm -f hivebox-proxy >/dev/null 2>&1'
+ExecStartPre=/bin/sh -c 'iptables -C INPUT -i hive -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP 2>/dev/null || iptables -I INPUT -i hive -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP'
 ExecStop=/bin/bash -c '/usr/bin/docker rm -f hivebox-proxy >/dev/null 2>&1'
 ExecStart=/usr/bin/docker run -i --rm --name hivebox-proxy --label hive.box=1 \
     --network hive --network hivebox \

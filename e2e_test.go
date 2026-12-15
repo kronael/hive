@@ -516,6 +516,20 @@ func TestBox(t *testing.T) {
 		}
 	})
 
+	t.Run("Jobs/host_unreachable", func(t *testing.T) {
+		for _, network := range []string{"hive", "hivebox"} {
+			gw := must(t, "docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", network)
+			out, _ := sh("", "docker", "exec", "hive-hello", "sh", "-c", "echo | nc -w 3 "+gw+" 22")
+			if strings.Contains(out, "SSH-") {
+				t.Fatalf("a job reaches sshd on %s: %q", gw, out)
+			}
+		}
+		if out, err := sh("", "docker", "exec", "hive-hello", "wget", "-q", "-T", "10", "-O", "-", "http://example.com"); err != nil || !strings.Contains(out, "Example Domain") {
+			t.Fatalf("a job cannot fetch from the internet: %v", err)
+		}
+		b.waitURL(t, "hello", "hello")
+	})
+
 	t.Run("TLS/internal_paths_not_public", func(t *testing.T) {
 		b.call(t, 404, "GET", "/internal/tls?domain=hello.hive.test", "", "")
 		b.call(t, 404, "GET", "/internal/registry", "", "")
@@ -543,6 +557,9 @@ func TestBox(t *testing.T) {
 		must(t, "systemctl", "restart", "hivebox-registry", "hivebox-proxy")
 		if err := b.waitHealth(); err != nil {
 			t.Fatal(err)
+		}
+		if n := strings.Count(must(t, "iptables", "-S", "INPUT"), "-i hive -m conntrack ! --ctstate RELATED,ESTABLISHED -j DROP"); n != 1 {
+			t.Fatalf("INPUT drop rules after restart: %d", n)
 		}
 		if n := strings.Count(must(t, "nft", "list", "chain", "ip", "hivebox", "registry"), "reject"); n != 1 {
 			t.Fatalf("registry reject rules after restart: %d", n)
