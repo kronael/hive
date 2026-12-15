@@ -122,10 +122,8 @@ func containerSpec(j Job, cfg Config) (*container.Config, *container.HostConfig)
 	}
 }
 
+// Run starts j, which has passed Validate, or replaces the job of its name.
 func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
-	if err := Validate(j); err != nil {
-		return Status{}, err
-	}
 	cfg, host := containerSpec(j, d.cfg)
 	if err := d.pull(ctx, cfg.Image); err != nil {
 		return Status{}, fmt.Errorf("%w: %w", ErrPull, err)

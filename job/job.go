@@ -15,6 +15,7 @@ var (
 	ErrNotFound = errors.New("no such job")
 	ErrPull     = errors.New("image pull failed")
 	ErrStart    = errors.New("job start failed")
+	ErrOutside  = errors.New("image outside")
 )
 
 type Job struct {
@@ -44,8 +45,10 @@ var (
 	envKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
-const maxRepository = 200
+const MaxRepository = 200
 
+// Validate is the one check of a submitted job. An image outside the owner's
+// own repositories is ErrOutside; every other refusal is a malformed job.
 func Validate(j Job) error {
 	if !nameRe.MatchString(j.Name) {
 		return fmt.Errorf("invalid name %q", j.Name)
@@ -54,13 +57,16 @@ func Validate(j Job) error {
 		return fmt.Errorf("invalid owner %q", j.Owner)
 	}
 	m := imageRe.FindStringSubmatch(j.Image)
-	if m == nil || len(m[1]) > maxRepository || !strings.Contains(m[1], "/") || !auth.ValidOwner(m[1]) {
+	if m == nil || len(m[1]) > MaxRepository || !strings.Contains(m[1], "/") || !auth.ValidOwner(m[1]) {
 		return fmt.Errorf("invalid image %q", j.Image)
 	}
 	for k := range j.Env {
 		if !envKeyRe.MatchString(k) {
 			return fmt.Errorf("invalid env key %q", k)
 		}
+	}
+	if !auth.OwnsRepo(j.Owner, m[1]) {
+		return fmt.Errorf("%w %s", ErrOutside, j.Owner)
 	}
 	return nil
 }

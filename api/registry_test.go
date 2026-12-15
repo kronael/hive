@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +42,8 @@ func TestRegistry(t *testing.T) {
 	}{
 		{"base", "GET", "/v2/", "", push, 200},
 		{"manifest", "GET", "/v2/acme/team/app/manifests/v1", "", push, 200},
+		{"200 char repository", "PUT", "/v2/acme/team/" + strings.Repeat("a", 190) + "/manifests/1", "", push, 200},
+		{"201 char repository", "PUT", "/v2/acme/team/" + strings.Repeat("a", 191) + "/manifests/1", "", push, 403},
 		{"manifest digest", "HEAD", "/v2/acme/team/app/manifests/" + digest, "", push, 200},
 		{"name holding a route word", "GET", "/v2/a/blobs/b/manifests/1", "", token("a/blobs", "images:write"), 200},
 		{"name holding a route word, other owner", "GET", "/v2/a/blobs/b/manifests/1", "", push, 403},

@@ -117,10 +117,10 @@ func (s *Server) tls(w http.ResponseWriter, r *http.Request) {
 func (s *Server) run(ctx context.Context, c auth.Caller, j job.Job) (any, error) {
 	j.Owner = c.Owner
 	if err := job.Validate(j); err != nil {
+		if errors.Is(err, job.ErrOutside) {
+			return nil, &refusal{http.StatusForbidden, err.Error()}
+		}
 		return nil, &refusal{http.StatusBadRequest, err.Error()}
-	}
-	if !auth.OwnsRepo(c.Owner, imageRepo(j.Image)) {
-		return nil, &refusal{http.StatusForbidden, "image outside " + c.Owner}
 	}
 	st, err := s.Jobs.Run(ctx, j)
 	if err != nil {
@@ -197,14 +197,6 @@ func (s *Server) sshCert(c auth.Caller, line string) (any, error) {
 		Certificate: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert))),
 		KnownHost:   s.Domain + " " + s.HostKey,
 	}, nil
-}
-
-func imageRepo(image string) string {
-	repo, _, _ := strings.Cut(image, "@")
-	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
-		repo = repo[:i]
-	}
-	return repo
 }
 
 func failure(err error) *refusal {

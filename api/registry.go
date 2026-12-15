@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/kronael/hive/auth"
+	"github.com/kronael/hive/job"
 )
 
 const (
@@ -74,5 +75,5 @@ func registryAllows(r *http.Request, owner string) bool {
 		return true
 	}
 	m := registryRoute.FindStringSubmatch(u.Path)
-	return m != nil && auth.ValidOwner(m[1]) && auth.OwnsRepo(owner, m[1])
+	return m != nil && len(m[1]) <= job.MaxRepository && auth.ValidOwner(m[1]) && auth.OwnsRepo(owner, m[1])
 }
