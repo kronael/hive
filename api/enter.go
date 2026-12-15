@@ -8,9 +8,7 @@ import (
 	"github.com/kronael/hive/job"
 )
 
-// MaxSessions is the most running execs a job takes from `hive enter`. An exec
-// whose session ended keeps running, so the count bounds what such orphans
-// cost the host.
+// MaxSessions is the running exec count at which hive enter refuses a login.
 const MaxSessions = 16
 
 type Enterable interface {

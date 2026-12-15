@@ -1,12 +1,12 @@
 # hive
 
-hive runs containers for arizuko folders on one server.
+hive runs gVisor containers for arizuko folders on one server.
 
 ## Glossary
 
 - **Folder** — an arizuko group path. The folder named in a token is its **owner**.
 - **Token** — a signed credential for one hive domain and a set of actions.
-- **Box** — the hive, Caddy and registry services. **D** is their public domain.
+- **Box** — the host with hive, Caddy, the registry, sshd and the firewall. **D** is its public domain.
 - **Job** — one named container with a data volume at `/data`.
 
 ## What it gives you
@@ -21,8 +21,9 @@ See [BUGS.md](BUGS.md) for limits on isolation, credentials, resources and SSH.
 ## Set up the box
 
 Use Debian 13, minsrv with gVisor in `common` and the `hive` role, and arizuko
-with `token issue bearer --aud` and the Go receiver checks in L481.
-Use Go 1.27.5 and Ansible on the controller. [Publish authd's key set](arizuko/README.md#publish-the-key-set).
+with `token issue bearer --aud` and the Go receiver checks for audience-bound
+tokens. Use Go 1.27.5 and Ansible on the controller.
+[Publish authd's key set](arizuko/README.md#publish-the-key-set).
 
 Point DNS for `hive.example.com` and `*.hive.example.com` at the server.
 Allow TCP 22, 80 and 443 inbound. Reserve 80 and 443 for Caddy and 5000 for the registry.
@@ -99,20 +100,80 @@ jq -n --arg image "$owner/hello:1" '{image: $image, restart: true,
 curl --fail-with-body -sS --retry 5 "https://hello.$D/"
 ```
 
-The last request prints `hello`. [Enter the job over SSH](arizuko/README.md#enter-hello-over-ssh).
+The last request prints `hello`. To enter the job, use OpenSSH in the same shell.
+
+```sh
+(
+    set -eu
+    mkdir -p -m 700 "$HOME/.ssh"
+    test -f "$HOME/.ssh/hive" || ssh-keygen -t ed25519 -f "$HOME/.ssh/hive"
+    cert=$(jq -n --rawfile key "$HOME/.ssh/hive.pub" '{public_key: $key}' |
+        curl --fail-with-body -sS -H "Authorization: Bearer $HIVE_TOKEN" \
+            -H 'Content-Type: application/json' --data-binary @- "https://$D/v1/ssh_certs")
+    printf '%s\n' "$cert" | jq -er .certificate > "$HOME/.ssh/hive-cert.pub"
+    printf '%s\n' "$cert" | jq -er .known_host > "$HOME/.ssh/hive-known-host"
+    ssh -F none -i "$HOME/.ssh/hive" -o IdentitiesOnly=yes \
+        -o CertificateFile="$HOME/.ssh/hive-cert.pub" \
+        -o UserKnownHostsFile="$HOME/.ssh/hive-known-host" \
+        -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes "hive@$D" hello hostname
+)
+```
 
 ## Upgrade
 
-Rebuild for the server and rerun the play. A binary change restarts hive.
+Rebuild for the server. Render its deploy helper and rerun the play.
+A binary change restarts hive.
 An environment change restarts hive and Caddy. Changes to unit files, other
 box files or the Docker runtime configuration have [their own restart rules](ARCHITECTURE.md#upgrade-restarts).
+The role requires the Docker networks `hive` and `hivebox` to use bridges
+with matching names.
 
 ## Backup and restore
 
-Pause submissions and stop writers. Back up `/srv/key/hive`, `/srv/data/hive`
-and each job volume. Record each job's state and running image digest.
-[Preserve ownership and restore the jobs](ARCHITECTURE.md#restore-the-box) by
-digest, and resubmit only the jobs that were running.
+1. Pause job changes and image pushes. Let in-flight changes and one-shot jobs
+   finish. Before stopping any writer, record each job's state, restart policy,
+   owner and exact image. Save the original job request if available. Docker
+   inspection records the effective command and environment with image
+   defaults merged in. Use a private backup directory because the environment
+   can contain credentials. Set `job` to each job's name and run as root.
+
+   ```sh
+   (
+       set -eu
+       umask 077
+       docker container inspect "hive-$job" > "$job.json"
+       ref=$(jq -er '.[0].Config.Image' "$job.json")
+       case "$ref" in
+           *@sha256:*) printf '%s\n' "$ref" ;;
+           *)
+               id=$(jq -er '.[0].Image' "$job.json")
+               repo=${ref%:*}
+               digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$id")
+               printf '%s\n' "$digests" |
+                   awk -v prefix="$repo@sha256:" 'index($0, prefix) == 1 { print; found = 1 } END { exit !found }'
+               ;;
+       esac > "$job.images"
+   )
+   ```
+
+   A pinned reference stays intact. For a tag, use a matching registry digest
+   from the inspected image ID. Resolve any missing digest before continuing.
+2. Stop `hive.service`, `hivebox-proxy.service`, `hivebox-registry.service` and
+   the job containers with `docker stop` for the jobs. Back up `/srv/key/hive`,
+   `/srv/data/hive` and `/etc/hive/registry.env`. For every hive-owned volume,
+   use `docker volume inspect` to record its name and `hive.owner` label and
+   back up the contents of its `Mountpoint`. Preserve file modes and ownership.
+3. On a target with Docker ready, restore the saved box files before running
+   the play. Recreate each volume with
+   `docker volume create --label "hive.owner=$owner" "hive-$job"`
+   and restore its contents and permissions. Run the play to start the box and
+   set the SSH CA key's owner to the target's `hive` user.
+4. Resubmit only jobs recorded as running, using a token for each job's exact
+   owner. Restore the command and environment overrides and restart policy.
+   Submit the image as `name@sha256:<digest>` without the loopback registry
+   prefix. Keep the volumes of exited jobs without resubmitting them.
+   Check restored job data and HTTPS endpoints. Fetch a fresh SSH host key
+   line if the server's host key changed.
 
 ## Revoke tokens signed by one key
 

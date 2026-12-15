@@ -6,7 +6,7 @@ Ask the operator for the hive host's Linux platform, such as `linux/arm64`.
 Use a base image for that platform. Bind the HTTP server to `0.0.0.0:8080`.
 Store persistent files in `/data`. A new volume is root-owned unless the image
 sets the app user's ownership on `/data`.
-Each job has 1 CPU, 512 MiB of memory and a 64 MB limit on root filesystem writes.
+Each job has 1 CPU, 512 MiB of memory and a 64 MB in-memory root overlay.
 Include `sh` in the image for SSH. Use IP addresses for direct connections
 to sibling jobs. Pack the server and its files into a tar layer. Use `tar -tf`
 to check that the paths are relative to the image root.
@@ -46,8 +46,9 @@ for folder `acme`. Set `platform` to the Linux platform from the operator.
 
 Call `hive_job_run` with the job `name` and the tagged path as `image`.
 Omit the registry host. `crane append` keeps the base image's command.
-Pass the server command as a `cmd` array of strings if the default command exits.
-Optionally pass `env` as a string map and `restart: true` to restart on exit.
+Pass `cmd` as an array of strings to override the image's CMD. Docker keeps
+the image's ENTRYPOINT. Optionally pass `env` as a string map and
+`restart: true` to use Docker's `unless-stopped` policy.
 For an HTTP server, check for HTTP 200 at `https://<name>.<D>/`.
 If `hive_job_run` times out, call `hive_job_list` and read the job's `state`
 before any retry: the run may have completed, and a second `hive_job_run`

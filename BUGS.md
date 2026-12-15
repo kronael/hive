@@ -6,11 +6,9 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 - **HIVE-SHARED-NETWORK** (HIGH, design) — Jobs share network `hive`, reach
   each other's ports by IP and have internet egress (`containerSpec`).
-  `box/hive.nft` drops their traffic to private, shared, link-local and
-  loopback ranges outside the bridge, so they cannot reach the LAN or a cloud
-  metadata service. They still leave through the host's public address, which
-  an IP allowlist that trusts the host accepts. Host processes with uid other
-  than 0 cannot open connections to them.
+  The firewall filters new connections to specific IPv4 ranges outside the
+  bridge. Jobs still leave through the host's public address, which an IP
+  allowlist that trusts the host accepts.
   See [job DNS](ARCHITECTURE.md#a-nomad-job-becomes-one-container).
   Owner decision. no test — design.
   **Options:** (a) shared network with open egress, (b) per-owner networks
@@ -24,53 +22,29 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   (`box/Caddyfile`). Owner decision. no test — design.
   **Options:** (a) release names on kill, (b) reserve names across deletion.
   **Default if nothing is decided:** (a).
-- **HIVE-LOOPBACK-ROOT** (MED, design) — Only uid 0 reaches the registry, on
-  `127.0.0.1:5000` or on its bridge address (`box/hive.nft`). Root on the host,
+- **HIVE-LOOPBACK-ROOT** (MED, design) — Only uid 0 can connect from the host to the
+  registry on `127.0.0.1:5000` or on its bridge address (`box/hive.nft`). Root on the host,
   including root in a `--network host` container, reads and pushes any tenant's
   images without credentials. Owner decision. Measured:
   `e2e_test.go::TestBox/Registry/root_only` covers non-root on both addresses.
   **Options:** (a) trust host root, (b) put registry credentials on the
   loopback listener. **Default if nothing is decided:** (a).
-- **HIVE-COOKIE-SCOPE** (HIGH, design) — Every job is served under
-  `*.<domain>`, so one tenant's job can set a cookie for `.<domain>` that every
-  other tenant's job receives (`box/Caddyfile`). Owner decision. no test — design.
+- **HIVE-COOKIE-SCOPE** (HIGH, design) — Jobs share the parent domain. A job can set a
+  parent-domain cookie that a browser sends when it visits another job (`box/Caddyfile`). Owner decision. no test — design.
   **Options:** (a) tenants treat the domain as one origin family, (b) serve
   jobs from a public-suffix domain or a per-owner domain.
   **Default if nothing is decided:** (a).
 - **TLS-CERT-BUDGET** (HIGH, ops) — Let's Encrypt limits new certificates per
-  registered domain, and every job name under `*.<domain>` takes one. No
-  per-owner cap on names exists, so one owner can exhaust the budget for all
+  registered domain. The first TLS access to a new job hostname can trigger
+  issuance. No per-owner cap exists, so one owner can exhaust the shared budget
   (`box/Caddyfile`). Owner decision. no test — ops.
   **Options:** (a) trust owners, (b) cap job names per owner, (c) a wildcard
   certificate. **Default if nothing is decided:** (a).
-- **ROLE-VERSION-SKEW** (MED, ops) — The registry unit needs
-  `/etc/hive/registry.env`, which only the current role writes. An older role
-  applied with a newer `hive_src` installs a registry unit that fails to
-  start, and nothing checks that role and `hive_src` match (minsrv
-  `ansible/roles/hive/tasks/main.yml`). Owner decision. no test — ops.
-  **Options:** (a) apply the role and `hive_src` from the same revisions,
-  (b) the role asserts the units' needs. **Default if nothing is decided:** (a).
-- **ROLE-PARENT-OWNER** (LOW, ops) — The role's directory tasks create a missing
-  `/srv/key` or `/srv/run` owned by `hive` when `common` has not created it
-  first (minsrv `ansible/roles/hive/tasks/main.yml`). Owner decision. no test — ops.
-  **Options:** (a) run `common` first, (b) the role requires the parents.
-  **Default if nothing is decided:** (a).
-- **ROLE-FAILED-UNIT** (LOW, ops) — A box unit in the failed (start-limit) state
-  with an unlabelled container makes the role refuse instead of repairing
-  (minsrv `ansible/roles/hive/tasks/main.yml`). Owner decision. no test — ops.
-  **Options:** (a) the operator removes the container, (b) the role resets
-  the unit. **Default if nothing is decided:** (a).
-- **ROLE-FOREIGN-CONTAINER** (MED, ops) — The role's unlabelled-container check
-  trusts an active unit. A foreign container started under a box name while
-  its unit runs is taken as the box's (`ansible/roles/hive/tasks/main.yml` in
-  minsrv). Owner decision. no test — ops.
-  **Options:** (a) operators do not reuse box names, (b) compare container
-  IDs with the unit's. **Default if nothing is decided:** (a).
 
 ## Identity and credentials
 
 - **AUTH-ONE-ISSUER** (MED, config) — Each hive trusts one authd key set and
-  serves one arizuko instance (`auth.Verifier`).
+  uses folder paths as owner IDs without an instance prefix (`auth.Verifier`).
   Owner decision. no test — config.
   **Options:** (a) one hive per instance, (b) multiple key sets with
   instance-qualified owners. **Default if nothing is decided:** (a).
@@ -94,16 +68,8 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   lookup and require named shell grants. **Default if nothing is decided:**
   (a), with per-folder tokens and shell denies from [the package guide](arizuko/README.md#credentials-and-grants).
 
-Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
-
 ## Resources and storage
 
-- **JOB-START-BUDGET** (MED, latency) — `start_ms_p50` measured 1155, 876,
-  777 and 844 ms against a 1000 ms budget with nested Docker in a VM and
-  gVisor systrap. The cold first run exceeds the budget. Owner decision.
-  Measured: `e2e_ssh_test.go::TestBudget`.
-  **Options:** (a) keep the startup budget, (b) change how the test measures startup.
-  **Default if nothing is decided:** (a).
 - **JOB-OWNER-QUOTA** (HIGH, design) — The box caps memory and processes per
   container (`containerSpec`). Each owner can consume host capacity
   across multiple jobs, images and volumes. Owner decision. no test — design.
@@ -149,21 +115,21 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
   **Default if nothing is decided:** (a).
   [Moby removal](https://github.com/moby/moby/blob/v26.1.5/daemon/delete.go#L163-L174).
 - **JOB-LOG-FLOOD** (MED, ops) — Job output goes to the host journal through
-  the `syslog` log driver (`logDriver`). One job printing without limit
-  floods journald and rotates out every other service's lines. Owner decision.
+  the `syslog` log driver (`logDriver`). Hive sets no per-job write limit.
+  Sustained output can displace other services' lines from the journal. Owner decision.
   no test — ops.
   **Options:** (a) rely on journald's rate limit and size cap, (b) a log driver
   with a per-job cap. **Default if nothing is decided:** (a).
 - **JOB-DISK-FILL** (HIGH, ops) — A job's `/data` volume and image layers are
-  uncapped. A small compressed layer can expand to gigabytes. Either can fill
-  `/var/lib/docker` for every tenant (`containerSpec`, `box/hivebox-registry.service`).
-  Not reproduced. Owner decision. no test — ops.
+  uncapped. Volume writes and pulled image layers share Docker's data
+  filesystem. The registry also has no per-owner storage quota
+  (`containerSpec`, `box/hivebox-registry.service`). Owner decision. no test — ops.
   **Options:** (a) operator watches the disk, (b) per-owner storage quotas.
   **Default if nothing is decided:** (a).
-- **JOB-UPGRADE-NO-RECREATE** (MED, ops) — An upgrade restarts hive and does
-  not recreate running jobs. A job keeps the CPU, DNS and log preset it was
-  created with until its next `job_run` (`containerSpec`, minsrv
-  `ansible/roles/hive/handlers/main.yml`). Owner decision. no test — ops.
+- **JOB-UPGRADE-NO-RECREATE** (MED, ops) — A hive binary update restarts the
+  daemon. Running jobs keep their CPU, DNS and log settings until their next
+  `job_run` (`containerSpec`, minsrv `ansible/roles/hive/handlers/main.yml`).
+  Owner decision. no test — ops.
   **Options:** (a) resubmit jobs after an upgrade, (b) recreate jobs on
   upgrade. **Default if nothing is decided:** (a).
 
@@ -184,15 +150,12 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
   **Options:** (a) keep the full command, (b) log its first word.
   **Default if nothing is decided:** (a).
 - **SSH-ORPHAN-COMMAND** (MED, design) — A command started by a session that
-  then disconnects keeps running as an exec of the job until it exits, or the
-  job is rerun or killed. Each orphan costs about 3.9 MB and 2 tasks of
-  `containerd.service`, outside the job's cgroup and its 512 processes.
-  `hive enter` refuses `too many sessions` (exit 1, audit line with `err`) when
-  the job has 16 running execs, which bounds one job at about 63 MB; the number
-  of jobs per owner is not capped ([JOB-OWNER-QUOTA](#resources-and-storage))
-  (`api/enter.go`, `TestSessionCap`). Owner decision.
-  **Options:** (a) the cap bounds it, (b) run the command under a timeout or
-  kill the exec on disconnect. **Default if nothing is decided:** (a).
+  then disconnects can keep running in the job and hold host resources until
+  it exits or the container stops. `hive enter` refuses a login if it counts
+  16 running execs. Concurrent logins can pass the same check before their
+  execs start (`api/enter.go`, `main.go`, `e2e_ssh_test.go::TestSessionCap`).
+  Owner decision. **Options:** (a) keep the check at login, (b) enforce a
+  limit or stop the exec on disconnect. **Default if nothing is decided:** (a).
 - **SSH-USER-SLICE** (LOW, ops) — With `pam_systemd`, the host processes of
   `docker exec` sessions may run in the `user-<uid>.slice` of `hive`, which
   has its own `TasksMax`, instead of the sshd service cgroup. Not tested on a
@@ -201,6 +164,25 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
   for the slice. **Default if nothing is decided:** (a).
 
 ## Operations
+
+- **ROLE-VERSION-SKEW** (MED, ops) — The role copies units from `hive_src`
+  without checking their prerequisites. For example, the registry unit needs
+  `/etc/hive/registry.env` and fails to start if a mismatched role omits the
+  file (minsrv `ansible/roles/hive/tasks/main.yml`). Owner decision. no test — ops.
+  **Options:** (a) use a compatible role and `hive_src`,
+  (b) the role asserts the units' needs. **Default if nothing is decided:** (a).
+- **ROLE-PARENT-OWNER** (LOW, ops) — The role's directory tasks create a missing
+  `/srv/key` or `/srv/run` owned by `hive` when `common` has not created it
+  first (minsrv `ansible/roles/hive/tasks/main.yml`). Owner decision. no test — ops.
+  **Options:** (a) run `common` first, (b) the role requires the parents.
+  **Default if nothing is decided:** (a).
+- **ROLE-FOREIGN-CONTAINER** (MED, ops) — The role's unlabelled-container check
+  trusts an active unit. A foreign container started under a box name while
+  its unit runs is taken as the box's. The role refuses the container when the
+  unit is inactive (`ansible/roles/hive/tasks/main.yml` in minsrv).
+  Owner decision. no test — ops.
+  **Options:** (a) operators do not reuse box names, (b) compare container
+  IDs with the unit's. **Default if nothing is decided:** (a).
 
 - **OPS-FIREWALL-UNGUARDED** (MED, ops) — The box units require
   `hive-firewall.service`, but `docker.service` does not. If `nft -f` fails at
@@ -217,7 +199,7 @@ Arizuko source citations use `6f5097425d20251411edad18abe0ea977dad37e5`.
   **Default if nothing is decided:** (a).
 - **OPS-DOCKER-DAEMON-JSON** (MED, ops) — minsrv's `common` role writes
   `/etc/docker/daemon.json` with the default log driver `none` and mode 0644.
-  Other containers created later lose their previous log driver
+  New containers without an explicit driver use `none`
   (`ansible/roles/common/templates/docker_daemon.json.j2` in minsrv).
   Owner decision. no test — ops.
   **Options:** (a) keep the shared file, (b) hive-only containers set their own

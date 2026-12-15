@@ -97,25 +97,3 @@ arizuko network -i "$instance" allow "$folder" "$base_registry"
 ```
 
 Allow any separate hosts the base registry uses for auth or blobs.
-
-## Enter hello over SSH
-
-Use OpenSSH and the operator's token and domain from [Run the first job](../README.md#run-the-first-job).
-
-```sh
-(
-    set -eu
-    mkdir -p -m 700 "$HOME/.ssh"
-    test -f "$HOME/.ssh/hive" || ssh-keygen -t ed25519 -f "$HOME/.ssh/hive"
-    cert=$(jq -n --rawfile key "$HOME/.ssh/hive.pub" '{public_key: $key}' |
-        curl --fail-with-body -sS -H "Authorization: Bearer $HIVE_TOKEN" \
-            -H 'Content-Type: application/json' --data-binary @- "https://$D/v1/ssh_certs") ||
-        { printf '%s\n' "$cert" >&2; exit 1; }
-    printf '%s\n' "$cert" | jq -er .certificate > "$HOME/.ssh/hive-cert.pub"
-    printf '%s\n' "$cert" | jq -er .known_host > "$HOME/.ssh/hive-known-host"
-    ssh -F none -i "$HOME/.ssh/hive" -o IdentitiesOnly=yes \
-        -o CertificateFile="$HOME/.ssh/hive-cert.pub" \
-        -o UserKnownHostsFile="$HOME/.ssh/hive-known-host" \
-        -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes "hive@$D" hello hostname
-)
-```
