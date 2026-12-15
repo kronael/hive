@@ -1,7 +1,7 @@
 [Unit]
 Description=Docker service hivebox-registry
-After=docker.service
-Wants=docker.service
+After=docker.service hive-firewall.service
+Wants=docker.service hive-firewall.service
 StartLimitIntervalSec=0
 
 [Service]
@@ -10,8 +10,6 @@ TimeoutStartSec=infinity
 Restart=always
 
 ExecStartPre=-/bin/bash -c '/usr/bin/docker rm -f hivebox-registry >/dev/null 2>&1'
-ExecStartPre=/bin/sh -c 'iptables -C DOCKER-USER ! -i hivebox -o hivebox -p tcp --dport 5000 -j DROP 2>/dev/null || iptables -I DOCKER-USER ! -i hivebox -o hivebox -p tcp --dport 5000 -j DROP'
-ExecStartPre=/bin/sh -c 'nft "add table ip hivebox; add chain ip hivebox registry { type filter hook output priority 0; }; flush chain ip hivebox registry; add rule ip hivebox registry meta skuid != 0 ct original ip daddr 127.0.0.1 ct original proto-dst 5000 reject with tcp reset"'
 ExecStop=/bin/bash -c '/usr/bin/docker rm -f hivebox-registry >/dev/null 2>&1'
 ExecStart=/usr/bin/docker run -i --rm --name hivebox-registry --label hive.box=1 \
     --network hivebox \

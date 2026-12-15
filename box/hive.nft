@@ -1,0 +1,23 @@
+table inet hive
+flush table inet hive
+
+table inet hive {
+	# Only uid 0 reaches the registry, by 127.0.0.1:5000 or by its bridge address.
+	chain output {
+		type filter hook output priority 0; policy accept;
+		meta skuid != 0 ct original ip daddr 127.0.0.1 ct original proto-dst 5000 reject with tcp reset
+		meta skuid != 0 oifname "hivebox" tcp dport 5000 reject with tcp reset
+	}
+
+	chain forward {
+		type filter hook forward priority 0; policy accept;
+		iifname != "hivebox" oifname "hivebox" tcp dport 5000 drop
+	}
+
+	# Jobs reach the host only through docker-proxy on 80 and 443.
+	chain input {
+		type filter hook input priority 0; policy accept;
+		iifname "hive" tcp dport { 80, 443 } ct state new accept
+		iifname "hive" ct state != { established, related } drop
+	}
+}

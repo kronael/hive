@@ -16,15 +16,23 @@ SSH client ─► sshd ─► hive enter <owner> ─► docker exec ─► job
 Caddy joins the job and registry networks. The units pin `caddy:2.11.9` and
 `registry:3.1.4`. The registry reads its HTTP secret from `/etc/hive/registry.env`,
 which the role writes once.
-The [registry unit](box/hivebox-registry.service) exposes host pulls on loopback
-and installs two rules at startup: a `DOCKER-USER` drop for forwarded traffic and
-an `nft` output reject for connections to `127.0.0.1:5000` from any uid but 0
-(the rule matches the conntrack original destination, so it holds whether
-docker-proxy or a DNAT rule serves the port; the role installs `nftables`).
-The [proxy unit](box/hivebox-proxy.service) installs an `INPUT` drop for new
-connections from the `hive` bridge, so jobs cannot reach host services. Replies to
-connections the host opened, such as docker-proxy's to Caddy, still pass. Both networks have
-a bridge named after them, which the role asserts.
+The [registry unit](box/hivebox-registry.service) exposes host pulls on loopback.
+The [firewall unit](box/hive-firewall.service) loads [`box/hive.nft`](box/hive.nft),
+table `inet hive`, before `docker.service` starts, so the rules exist before
+dockerd restarts any job. The box units want it. The rules:
+
+- No host process with uid other than 0 reaches the registry, at `127.0.0.1:5000`
+  or at its bridge address. The first rule matches the conntrack original
+  destination, so it holds whether docker-proxy or a DNAT rule serves the port;
+  the second matches the output interface `hivebox`.
+- Forwarded traffic into `hivebox` on port 5000 from any other interface is dropped.
+- New connections from the `hive` bridge to the host are dropped, except TCP 80
+  and 443. docker's DNAT skips traffic from that bridge, so those two reach
+  docker-proxy through the host address and jobs can fetch the box's public URLs.
+  Replies to connections the host opened, such as docker-proxy's to Caddy, pass.
+
+Both networks have a bridge named after them, which the role asserts. The role
+installs `nftables` for the `nft` command and leaves `nftables.service` disabled.
 
 ## Package flow and repository map
 
@@ -40,7 +48,7 @@ main ──► api ──┬──► auth ──► authd key set
 | `job/job.go`, `job/docker.go` | `Job`, `Status`, validation, docker storage and container presets. |
 | `api/api.go`, `api/mcp.go` | Shared actions and the REST and MCP mounts. |
 | `api/registry.go`, `api/ssh.go`, `api/enter.go` | Registry verdict, certificate signing and access checks for `docker exec`. |
-| `box/` | The three systemd units, Caddyfile, sshd drop-in and the jobs' `resolv.conf`. The presets share the binary's network and registry constants, so minsrv copies them from the hive checkout. |
+| `box/` | The four systemd units, the nftables ruleset, Caddyfile, sshd drop-in and the jobs' `resolv.conf`. The presets share the binary's network and registry constants, so minsrv copies them from the hive checkout. |
 | `go.mod`, `Makefile`, `.golangci.yml`, `.pre-commit-config.yaml` | Module `github.com/kronael/hive`, Go 1.27 with toolchain `go1.27.5`, and the build, lint, test and e2e gates. |
 | `e2e/`, `e2e_test.go`, `e2e_ssh_test.go` | Disposable systemd host, box install and checks `TestBox`, `TestSSH`, `TestLogs` and `TestBudget`. |
 | `arizuko/` | Package manifest, installer, connector, operator guide and `ship` skill for webs, hubs and apps. The installer pins `crane` v0.22.1. The package and API live in the same repository. |
@@ -188,7 +196,7 @@ The optional SSH tunnel uses arizuko's folder egress policy in `egress/proxy.go`
 | Resources and bin packing | One memory, process and CPU preset | Per-job sizing, preemption, autoscaling |
 
 Jobs share the Docker network `hive` and reach each other's ports by IP. The host
-drops their traffic to itself. Jobs use the
+drops their new connections to itself, except TCP 80 and 443. Jobs use the
 public resolvers in `box/resolv.conf` because runsc cannot reach Docker's
 resolver at `127.0.0.11`. Caddy still resolves job names via Docker DNS.
 

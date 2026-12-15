@@ -391,6 +391,41 @@ func waitFor(d time.Duration, f func() error) error {
 	}
 }
 
+func asNobody(args ...string) (string, error) {
+	return sh("", "setpriv", append([]string{"--reuid=65534", "--regid=65534", "--clear-groups"}, args...)...)
+}
+
+func registryReach(t *testing.T) {
+	t.Helper()
+	bridge := must(t, "docker", "inspect", "-f", "{{.NetworkSettings.Networks.hivebox.IPAddress}}", "hivebox-registry")
+	for _, addr := range []string{"127.0.0.1:5000", bridge + ":5000"} {
+		curl := []string{"curl", "-sS", "-m", "5", "-o", "/dev/null", "http://" + addr + "/v2/"}
+		if out, err := sh("", curl[0], curl[1:]...); err != nil || out != "" {
+			t.Fatalf("root cannot reach the registry at %s: %v", addr, err)
+		}
+		if out, err := asNobody(curl...); err == nil {
+			t.Fatalf("a non-root user reaches the registry at %s: %q", addr, out)
+		}
+		if out, err := asNobody("curl", "-sS", "-m", "5", "-X", "POST", "-o", "/dev/null", "http://"+addr+"/v2/a/x/blobs/uploads/"); err == nil {
+			t.Fatalf("a non-root user pushes to the registry at %s: %q", addr, out)
+		}
+	}
+}
+
+func firewallOnce(t *testing.T) {
+	t.Helper()
+	if n := strings.Count(must(t, "nft", "list", "tables"), "table inet hive"); n != 1 {
+		t.Fatalf("table inet hive exists %d times", n)
+	}
+	rules := must(t, "nft", "list", "table", "inet", "hive")
+	for rule, want := range map[string]int{"reject with tcp reset": 2, "drop": 2, "ct state new accept": 1} {
+		if n := strings.Count(rules, rule); n != want {
+			t.Fatalf("%q appears %d times in the firewall, want %d:\n%s", rule, n, want, rules)
+		}
+	}
+	registryReach(t)
+}
+
 func TestBox(t *testing.T) {
 	b := setup(t)
 	a, aPush := b.tok["a.token"], b.tok["a.push_token"]
@@ -438,17 +473,36 @@ func TestBox(t *testing.T) {
 		b.call(t, 403, "GET", "/v2/", basic(a), "")
 	})
 
-	t.Run("Registry/loopback_root_only", func(t *testing.T) {
-		if out, err := sh("", "curl", "-sS", "-m", "5", "-o", "/dev/null", "http://127.0.0.1:5000/v2/"); err != nil {
-			t.Fatalf("root cannot reach the registry: %v", err)
-		} else if out != "" {
-			t.Fatalf("curl: %q", out)
+	t.Run("Registry/routed_traffic_dropped", func(t *testing.T) {
+		must(t, "ip", "netns", "add", "hvtest")
+		t.Cleanup(func() { _, _ = sh("", "ip", "netns", "del", "hvtest"); _, _ = sh("", "ip", "link", "del", "hvhost") })
+		must(t, "ip", "link", "add", "hvhost", "type", "veth", "peer", "name", "hvpeer")
+		must(t, "ip", "link", "set", "hvpeer", "netns", "hvtest")
+		must(t, "ip", "addr", "add", "10.99.0.1/24", "dev", "hvhost")
+		must(t, "ip", "link", "set", "hvhost", "up")
+		in := func(args ...string) string {
+			return must(t, "ip", append([]string{"netns", "exec", "hvtest"}, args...)...)
 		}
-		if out, err := sh("", "setpriv", "--reuid=65534", "--regid=65534", "--clear-groups",
-			"curl", "-sS", "-m", "5", "-o", "/dev/null", "http://127.0.0.1:5000/v2/"); err == nil {
-			t.Fatalf("a non-root user reaches the registry: %q", out)
+		in("ip", "addr", "add", "10.99.0.2/24", "dev", "hvpeer")
+		in("ip", "link", "set", "hvpeer", "up")
+		in("ip", "route", "add", "default", "via", "10.99.0.1")
+		must(t, "sysctl", "-w", "net.ipv4.ip_forward=1")
+		url := func(container string, port int) string {
+			return fmt.Sprintf("http://%s:%d/", must(t, "docker", "inspect", "-f", "{{.NetworkSettings.Networks.hivebox.IPAddress}}", container), port)
+		}
+		t.Cleanup(func() { _, _ = sh("", "docker", "rm", "-f", "hvcontrol") })
+		must(t, "docker", "run", "-d", "--name", "hvcontrol", "--network", "hivebox", "-p", "127.0.0.1:5002:5002", "busybox:1", "httpd", "-f", "-p", "5002")
+		if err := waitFor(20*time.Second, func() error {
+			_, err := sh("", "ip", "netns", "exec", "hvtest", "curl", "-sS", "-m", "3", "-o", "/dev/null", url("hvcontrol", 5002))
+			return err
+		}); err != nil {
+			t.Fatalf("routed traffic does not reach a published port; the check below proves nothing: %v", err)
+		}
+		if out, err := sh("", "ip", "netns", "exec", "hvtest", "curl", "-sS", "-m", "5", "-o", "/dev/null", url("hivebox-registry", 5000)+"v2/"); err == nil {
+			t.Fatalf("routed traffic reaches the registry: %s", out)
 		}
 	})
+	t.Run("Registry/root_only", func(t *testing.T) { registryReach(t) })
 
 	t.Run("Jobs/run_and_url", func(t *testing.T) {
 		s := b.run(t, a, "hello", job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
@@ -552,6 +606,20 @@ func TestBox(t *testing.T) {
 		if out, err := sh("", "docker", "exec", "hive-hello", "wget", "-q", "-T", "10", "-O", "-", "http://example.com"); err != nil || !strings.Contains(out, "Example Domain") {
 			t.Fatalf("a job cannot fetch from the internet: %v", err)
 		}
+		reg := must(t, "docker", "inspect", "-f", "{{.NetworkSettings.Networks.hivebox.IPAddress}}", "hivebox-registry")
+		if out, err := sh("", "docker", "exec", "hive-hello", "nc", "-z", "-w", "3", reg, "5000"); err == nil {
+			t.Fatalf("a job reaches the registry at %s: %s", reg, out)
+		}
+		hostIP := strings.Fields(must(t, "hostname", "-I"))[0]
+		for _, addr := range []string{must(t, "docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", "hive"), hostIP} {
+			get := "printf 'GET / HTTP/1.0\\r\\nHost: hello.hive.test\\r\\n\\r\\n' | nc -w 5 " + addr + " 80"
+			if out, _ := sh("", "docker", "exec", "hive-hello", "sh", "-c", get); !strings.HasPrefix(out, "HTTP/1.") {
+				t.Fatalf("a job cannot fetch the box URL by the host address %s: %q", addr, out)
+			}
+			if out, err := sh("", "docker", "exec", "hive-hello", "nc", "-z", "-w", "5", addr, "443"); err != nil {
+				t.Fatalf("a job cannot connect to %s:443: %v %s", addr, err, out)
+			}
+		}
 		b.waitURL(t, "hello", "hello")
 	})
 
@@ -583,18 +651,21 @@ func TestBox(t *testing.T) {
 		if err := b.waitHealth(); err != nil {
 			t.Fatal(err)
 		}
-		if n := strings.Count(must(t, "iptables", "-S", "INPUT"), "-i hive -m conntrack ! --ctstate RELATED,ESTABLISHED -j DROP"); n != 1 {
-			t.Fatalf("INPUT drop rules after restart: %d", n)
-		}
-		if n := strings.Count(must(t, "nft", "list", "chain", "ip", "hivebox", "registry"), "reject"); n != 1 {
-			t.Fatalf("registry reject rules after restart: %d", n)
-		}
+		firewallOnce(t)
 		must(t, "docker", "rmi", e2eDomain+"/a/hello:1")
 		pull := exec.Command("docker", "pull", e2eDomain+"/a/hello:1")
 		pull.Env = b.dockerEnv("a")
 		if out, err := pull.CombinedOutput(); err != nil {
 			t.Fatalf("pull after restart: %v: %s", err, out)
 		}
+		b.waitURL(t, "hello", "hello")
+	})
+	t.Run("Restarts/docker", func(t *testing.T) {
+		must(t, "systemctl", "restart", "docker")
+		if err := b.waitHealth(); err != nil {
+			t.Fatal(err)
+		}
+		firewallOnce(t)
 		b.waitURL(t, "hello", "hello")
 	})
 }

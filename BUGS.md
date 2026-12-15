@@ -19,11 +19,11 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   (`box/Caddyfile`). Owner decision. no test — design.
   **Options:** (a) release names on kill, (b) reserve names across deletion.
   **Default if nothing is decided:** (a).
-- **HIVE-LOOPBACK-ROOT** (MED, design) — Only uid 0 reaches the registry on
-  `127.0.0.1:5000` (`box/hivebox-registry.service`). Root on the host,
+- **HIVE-LOOPBACK-ROOT** (MED, design) — Only uid 0 reaches the registry, on
+  `127.0.0.1:5000` or on its bridge address (`box/hive.nft`). Root on the host,
   including root in a `--network host` container, reads and pushes any tenant's
   images without credentials. Owner decision. Measured:
-  `e2e_test.go::TestBox/Registry/loopback_root_only` covers non-root only.
+  `e2e_test.go::TestBox/Registry/root_only` covers non-root on both addresses.
   **Options:** (a) trust host root, (b) put registry credentials on the
   loopback listener. **Default if nothing is decided:** (a).
 - **HIVE-COOKIE-SCOPE** (HIGH, design) — Every job is served under

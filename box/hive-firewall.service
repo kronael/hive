@@ -1,0 +1,11 @@
+[Unit]
+Description=hive firewall rules
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/hive/hive.nft
+
+[Install]
+WantedBy=default.target
