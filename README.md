@@ -44,6 +44,7 @@ Set `hive_src` to the absolute path of the controller's hive checkout.
 
 ```yaml
 server: hive
+hostname: hive.example.com
 hive_src: /path/to/hive
 hive_domain: hive.example.com
 hive_jwks_url: https://arizuko.example.com/v1/keys
@@ -52,11 +53,12 @@ runsc_args: [--directfs=false, "--overlay2=root:memory,size=64m", --gvisor-marke
 allowed_users: [hive] # Keep the host's other allowed users.
 ```
 
-Add the play to `ansible/playbooks.yml`.
+Add the play to `ansible/playbooks.yml` as a new item of its top-level list,
+indented as shown.
 
 ```yaml
-- hosts: hive.example.com
-  roles: [common, rsyslog, hive]
+    - hosts: hive.example.com
+      roles: [common, rsyslog, hive]
 ```
 
 ```sh
@@ -108,7 +110,9 @@ box files or the Docker runtime configuration have [their own restart rules](ARC
 ## Backup and restore
 
 Pause submissions and stop writers. Back up `/srv/key/hive`, `/srv/data/hive`
-and each job volume. [Preserve ownership and restore the jobs](ARCHITECTURE.md#restore-the-box).
+and each job volume. Record each job's state and running image digest.
+[Preserve ownership and restore the jobs](ARCHITECTURE.md#restore-the-box) by
+digest, and resubmit only the jobs that were running.
 
 ## Revoke tokens signed by one key
 

@@ -49,6 +49,9 @@ Omit the registry host. `crane append` keeps the base image's command.
 Pass the server command as a `cmd` array of strings if the default command exits.
 Optionally pass `env` as a string map and `restart: true` to restart on exit.
 For an HTTP server, check for HTTP 200 at `https://<name>.<D>/`.
+If `hive_job_run` times out, call `hive_job_list` and read the job's `state`
+before any retry: the run may have completed, and a second `hive_job_run`
+replaces a service or runs a one-shot job again.
 
 ## Keep
 

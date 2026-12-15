@@ -243,28 +243,45 @@ leaves jobs running.
 ## Restore the box
 
 Follow [Backup and restore](README.md#backup-and-restore). Stop the three box
-units and stop jobs without killing them through hive. Save job submissions
-and inspect each volume with `docker volume inspect`. Save its contents from
+units and stop jobs without killing them through hive. For each job, record its
+state, owner, `cmd`, `env`, `restart` and the digest of the image it runs. A
+tag can move after deployment, and the container's `.Image` is an image ID, not
+the registry's manifest digest. This prints the state and the digest to submit:
+
+```sh
+job=hello
+state=$(docker inspect -f '{{.State.Status}}' "hive-$job")
+ref=$(docker inspect -f '{{.Config.Image}}' "hive-$job")
+id=$(docker inspect -f '{{.Image}}' "hive-$job")
+docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$id" | grep "^${ref%[:@]*}@"
+echo "$state"
+```
+
+Inspect each volume with `docker volume inspect`. Save its contents from
 `Mountpoint` along with the name and `hive.owner` label.
 
 Restore the CA and Caddy and registry files with their permissions and
 ownership before starting the box. Make the CA key readable by the hive user
 on the target. Recreate each volume with
 `docker volume create --label "hive.owner=$owner" "hive-$job"` and restore its
-contents and permissions. Rerun the play, submit each saved job and check
-its data and HTTPS endpoint. Fetch a new SSH host key line if the host key changes.
+contents and permissions. Rerun the play. Submit each job that was running as
+`<repository>@sha256:<digest>`, without the registry host. Do not submit a job
+whose state was `exited`: it ran to completion, and a new submission would run
+it again and repeat its side effects. Keep its restored volume to hold the
+name. Check the data and HTTPS endpoint of each submitted job. Fetch a new SSH
+host key line if the host key changes.
 
 ## Platform choice
 
 | Platform | Added RAM (basis varies) | gVisor | Proxy and TLS | Exec and SSH | Several servers | hive Go lines | Alongside arizuko |
 |---|---|---|---|---|---|---|---|
-| Docker and hive via minsrv (chosen) | About 100 MB idle, summed main-process `VmRSS`. Excludes dockerd and shims. | Docker `runsc` registration | Caddy on demand | OpenSSH certificates and `docker exec` | One hive per server, configured placement | 1,376 production lines | Shares dockerd and can share `runsc` with runed |
+| Docker and hive via minsrv (chosen) | About 100 MB idle, summed main-process `VmRSS`. Excludes dockerd and shims. | Docker `runsc` registration | Caddy on demand | OpenSSH certificates and `docker exec` | One hive per server, configured placement | 1,548 production lines | Shares dockerd and can share `runsc` with runed |
 | k3s preset and hive | 386 MiB with Traefik, metrics-server and ServiceLB disabled. 648 MiB stock. Single-node cgroup anonymous memory includes the control plane, containerd and a two-pod app. | `gvisor` RuntimeClass, containerd template and `io.containerd.runsc.v1` shim. k3s does not auto-detect `runsc`. | Bundled Traefik | `kubectl exec`. SSH needs the same certificate code. | `k3s agent` join, scheduler, overlay network | About 800 lines. Auth, REST, MCP and SSH stay. Docker calls become manifests and exec. | Adds containerd, an image store and CNI and kube-proxy rules beside the host iptables rules. |
 | Nomad and hive | Separate community reports for server and agent, below. | Docker driver with `runsc` added to `allow_runtimes` | Separate proxy | `alloc exec` for docker | Node join | About 800 lines | Business Source License 1.1 on the 1.7+ lines and the 1.5.13+ and 1.6.6+ patch lines |
 
 ### Measurements
 
-- Production lines from `git ls-files '*.go' ':!*_test.go' ':!auth/autotest/*' | xargs wc -l`.
+- Production lines from `git ls-files '*.go' ':!*_test.go' ':!auth/authtest/*' | xargs wc -l`.
 - `TestBudget` caps hive at 20 MiB `VmRSS` and 50 ms CPU over 60 idle seconds.
   It caps summed main-process `VmRSS` at 130 MiB and cached-image startup at 1.0 s p50.
 - Docker, 2026-12-13 planning VM. `/proc/<pid>/status` gave 11,936 KiB for the hive stand-in,
