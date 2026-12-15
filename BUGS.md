@@ -153,7 +153,12 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   then disconnects can keep running in the job and hold host resources until
   it exits or the container stops. `hive enter` refuses a login if it counts
   16 running execs. Concurrent logins can pass the same check before their
-  execs start (`api/enter.go`, `main.go`, `e2e_ssh_test.go::TestSessionCap`).
+  execs start: 12 connections opening 10 sessions each left 103 running execs,
+  about 400 MB of containerd memory outside the job's cgroup, the same order
+  as a job's own 512 MiB (JOB-OWNER-QUOTA). A child owner's sessions count
+  against its job, so 16 of them lock the parent out of `hive enter`, and the
+  parent's only remedy is `job_kill`, which removes `/data`
+  (`api/enter.go`, `main.go`, `e2e_ssh_test.go::TestSessionCap`).
   Owner decision. **Options:** (a) keep the check at login, (b) enforce a
   limit or stop the exec on disconnect. **Default if nothing is decided:** (a).
 - **SSH-USER-SLICE** (LOW, ops) — With `pam_systemd`, the host processes of
@@ -165,6 +170,12 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Operations
 
+- **ROLE-PORT-RACE** (LOW, ops) — The role inspects the box containers, then
+  lists listeners with `ss`. A crash-looping box container absent at the
+  inspect and back at the `ss` makes its docker-proxy look foreign, and the
+  role fails before it copies the files that would repair the box (5 of 8 runs
+  with a broken Caddyfile). Workaround: stop the crash-looping unit and rerun.
+  no test — ops.
 - **ROLE-VERSION-SKEW** (MED, ops) — The role copies units from `hive_src`
   without checking their prerequisites. For example, the registry unit needs
   `/etc/hive/registry.env` and fails to start if a mismatched role omits the
