@@ -438,6 +438,18 @@ func TestBox(t *testing.T) {
 		b.call(t, 403, "GET", "/v2/", basic(a), "")
 	})
 
+	t.Run("Registry/loopback_root_only", func(t *testing.T) {
+		if out, err := sh("", "curl", "-sS", "-m", "5", "-o", "/dev/null", "http://127.0.0.1:5000/v2/"); err != nil {
+			t.Fatalf("root cannot reach the registry: %v", err)
+		} else if out != "" {
+			t.Fatalf("curl: %q", out)
+		}
+		if out, err := sh("", "setpriv", "--reuid=65534", "--regid=65534", "--clear-groups",
+			"curl", "-sS", "-m", "5", "-o", "/dev/null", "http://127.0.0.1:5000/v2/"); err == nil {
+			t.Fatalf("a non-root user reaches the registry: %q", out)
+		}
+	})
+
 	t.Run("Jobs/run_and_url", func(t *testing.T) {
 		s := b.run(t, a, "hello", job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
 		if s.Name != "hello" || s.Owner != "a" || s.Image != "a/hello:1" {
@@ -531,6 +543,9 @@ func TestBox(t *testing.T) {
 		must(t, "systemctl", "restart", "hivebox-registry", "hivebox-proxy")
 		if err := b.waitHealth(); err != nil {
 			t.Fatal(err)
+		}
+		if n := strings.Count(must(t, "nft", "list", "chain", "ip", "hivebox", "registry"), "reject"); n != 1 {
+			t.Fatalf("registry reject rules after restart: %d", n)
 		}
 		must(t, "docker", "rmi", e2eDomain+"/a/hello:1")
 		pull := exec.Command("docker", "pull", e2eDomain+"/a/hello:1")
