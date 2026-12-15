@@ -216,8 +216,8 @@ func (d *Docker) discard(id string) {
 }
 
 // settle finishes a replace that stopped before its rename. A next-hive-<name>
-// of this job that is running, or has run and exited, takes the name; one that
-// never started is removed. held is true when the name belongs to a container
+// of this job that is running, or has run and exited while the old one is not
+// running, takes the name; any other is removed. held is true when the name belongs to a container
 // that is not this job's. The caller holds the name lock.
 func (d *Docker) settle(ctx context.Context, name string) (held bool, err error) {
 	next, err := d.cli.ContainerInspect(ctx, nextPrefix+name)
@@ -239,10 +239,11 @@ func (d *Docker) settle(ctx context.Context, name string) (held bool, err error)
 	}
 	ctx, cancel := finish(ctx)
 	defer cancel()
-	if started, _ := time.Parse(time.RFC3339Nano, next.State.StartedAt); !next.State.Running && started.IsZero() {
+	old, err := d.cli.ContainerInspect(ctx, prefix+name)
+	oldRunning := err == nil && old.State != nil && old.State.Running
+	if started, _ := time.Parse(time.RFC3339Nano, next.State.StartedAt); !next.State.Running && (started.IsZero() || oldRunning) {
 		return false, d.remove(ctx, next.ID)
 	}
-	old, err := d.cli.ContainerInspect(ctx, prefix+name)
 	if err == nil {
 		if _, ok := d.status(old); !ok {
 			return true, nil
