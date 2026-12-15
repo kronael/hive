@@ -516,6 +516,31 @@ func TestBox(t *testing.T) {
 		}
 	})
 
+	t.Run("Jobs/failed_replace_keeps_job", func(t *testing.T) {
+		b.killLater(t, "swap")
+		b.run(t, a, "swap", job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
+		b.waitURL(t, "swap", "hello")
+		body, err := json.Marshal(job.Job{Image: "a/hello:1", Cmd: []string{"/nonexistent"}, Restart: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := b.call(t, 500, "PUT", "/v1/jobs/swap", bearer(a), string(body)); !strings.Contains(out, "job start failed") {
+			t.Fatalf("replace error: %s", out)
+		}
+		b.waitURL(t, "swap", "hello")
+		s, ok := b.status(t, a, "swap")
+		if !ok || s.State != "running" {
+			t.Fatalf("job after failed replace: %+v", s)
+		}
+		if n := must(t, "docker", "ps", "-q", "--filter", "label=hive.job=swap"); len(strings.Fields(n)) != 1 {
+			t.Fatalf("running containers of swap: %q", n)
+		}
+		if left := must(t, "docker", "ps", "-aq", "--filter", "name=next-hive-swap"); left != "" {
+			t.Fatalf("a failed replace left a container: %s", left)
+		}
+		b.run(t, a, "swap", job.Job{Image: "a/hello:1", Cmd: helloCmd, Restart: true})
+		b.waitURL(t, "swap", "hello")
+	})
 	t.Run("Jobs/host_unreachable", func(t *testing.T) {
 		for _, network := range []string{"hive", "hivebox"} {
 			gw := must(t, "docker", "network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", network)
