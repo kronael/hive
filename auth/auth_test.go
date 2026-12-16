@@ -103,24 +103,7 @@ func TestVerifyRejects(t *testing.T) {
 		}
 	}
 	sign := func(alg jose.SignatureAlgorithm, signKey any, kid string, c map[string]any) string {
-		payload, err := json.Marshal(c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: signKey},
-			(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid))
-		if err != nil {
-			t.Fatal(err)
-		}
-		jws, err := signer.Sign(payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		token, err := jws.CompactSerialize()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return token
+		return signToken(t, alg, signKey, kid, c)
 	}
 	es := func(c map[string]any) string { return sign(jose.ES256, key, "k", c) }
 	with := func(k string, val any) map[string]any {
@@ -309,18 +292,13 @@ func claimsAt(now int64) map[string]any {
 	}
 }
 
-func signWith(t *testing.T, opts []jose.SigningKey, c map[string]any, kids ...string) *jose.JSONWebSignature {
+func signToken(t *testing.T, alg jose.SignatureAlgorithm, key any, kid string, c map[string]any) string {
 	t.Helper()
 	payload, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var signer jose.Signer
-	if len(opts) == 1 {
-		signer, err = jose.NewSigner(opts[0], (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kids[0]))
-	} else {
-		signer, err = jose.NewMultiSigner(opts, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kids[0]))
-	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: alg, Key: key}, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,16 +306,11 @@ func signWith(t *testing.T, opts []jose.SigningKey, c map[string]any, kids ...st
 	if err != nil {
 		t.Fatal(err)
 	}
-	return jws
-}
-
-func compact(t *testing.T, jws *jose.JSONWebSignature) string {
-	t.Helper()
-	s, err := jws.CompactSerialize()
+	token, err := jws.CompactSerialize()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s
+	return token
 }
 
 func newTestVerifier(t *testing.T, url string, now int64) *Verifier {
@@ -356,7 +329,7 @@ func TestVerifyTimes(t *testing.T) {
 	const now = 1_800_000_000
 	v := newTestVerifier(t, url, now)
 	sign := func(c map[string]any) string {
-		return compact(t, signWith(t, []jose.SigningKey{{Algorithm: jose.ES256, Key: key}}, c, "k"))
+		return signToken(t, jose.ES256, key, "k", c)
 	}
 	with := func(k string, val any) map[string]any {
 		c := claimsAt(now)
@@ -400,7 +373,7 @@ func TestVerifyPinsES256(t *testing.T) {
 	))
 	const now = 1_800_000_000
 	v := newTestVerifier(t, url, now)
-	rs := compact(t, signWith(t, []jose.SigningKey{{Algorithm: jose.RS256, Key: rsaKey}}, claimsAt(now), "rsa"))
+	rs := signToken(t, jose.RS256, rsaKey, "rsa", claimsAt(now))
 	if _, err := jose.ParseSignedCompact(rs, []jose.SignatureAlgorithm{jose.RS256}); err != nil {
 		t.Fatalf("control token does not parse as RS256: %v", err)
 	}
@@ -414,7 +387,7 @@ func TestKeyFetchBounded(t *testing.T) {
 	set := jwksOf(t, jose.JSONWebKey{Key: key.Public(), KeyID: "k", Algorithm: "ES256", Use: "sig"})
 	const now = 1_800_000_000
 	sign := func(kid string) string {
-		return compact(t, signWith(t, []jose.SigningKey{{Algorithm: jose.ES256, Key: key}}, claimsAt(now), kid))
+		return signToken(t, jose.ES256, key, kid, claimsAt(now))
 	}
 
 	t.Run("unknown kid refetches once per interval", func(t *testing.T) {

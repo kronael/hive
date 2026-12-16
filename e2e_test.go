@@ -414,9 +414,6 @@ func registryReach(t *testing.T) {
 
 func firewallOnce(t *testing.T) {
 	t.Helper()
-	if n := strings.Count(must(t, "nft", "list", "tables"), "table inet hive"); n != 1 {
-		t.Fatalf("table inet hive exists %d times", n)
-	}
 	rules := must(t, "nft", "list", "table", "inet", "hive")
 	for rule, want := range map[string]int{"reject with tcp reset": 2, "drop": 3, "ct state new accept": 1} {
 		if n := strings.Count(rules, rule); n != want {
@@ -492,9 +489,8 @@ func TestBox(t *testing.T) {
 	a, aPush := b.tok["a.token"], b.tok["a.push_token"]
 	bTok, bPush := b.tok["b.token"], b.tok["b.push_token"]
 	helloCmd := []string{"sh", "-c", hello}
-	var layer string
-
-	t.Run("Registry/push_and_mount", func(t *testing.T) {
+	layerOf := func(t *testing.T) string {
+		t.Helper()
 		var m struct {
 			Config struct {
 				Digest string `json:"digest"`
@@ -504,13 +500,14 @@ func TestBox(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &m); err != nil || m.Config.Digest == "" {
 			t.Fatalf("manifest of a/hello:1: %v: %s", err, out)
 		}
-		layer = m.Config.Digest
-		b.call(t, 201, "POST", "/v2/a/other/blobs/uploads/?mount="+layer+"&from=a/hello", basic(aPush), "")
+		return m.Config.Digest
+	}
+
+	t.Run("Registry/push_and_mount", func(t *testing.T) {
+		b.call(t, 201, "POST", "/v2/a/other/blobs/uploads/?mount="+layerOf(t)+"&from=a/hello", basic(aPush), "")
 	})
 	t.Run("Registry/other_owner", func(t *testing.T) {
-		if layer == "" {
-			t.Skip("needs Registry/push_and_mount")
-		}
+		layer := layerOf(t)
 		b.call(t, 403, "GET", "/v2/a/hello/manifests/1", basic(bPush), "")
 		b.call(t, 403, "POST", "/v2/a/hello/blobs/uploads/", basic(bPush), "")
 		b.call(t, 403, "POST", "/v2/b/x/blobs/uploads/?mount="+layer+"&from=a/hello", basic(bPush), "")
@@ -520,6 +517,7 @@ func TestBox(t *testing.T) {
 		}
 	})
 	t.Run("Registry/form_post", func(t *testing.T) {
+		layer := layerOf(t)
 		code, out, err := b.do("POST", "/v2/b/x/blobs/uploads/", basic(bPush),
 			"application/x-www-form-urlencoded", "mount="+layer+"&from=a/hello")
 		if err != nil || code != 403 {

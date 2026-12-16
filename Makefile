@@ -2,7 +2,7 @@ build:
 	CGO_ENABLED=0 go build -o dist/hive .
 
 lint:
-	@out=$$(gofmt -l $$(git ls-files '*.go' | xargs -r dirname | sort -u)); \
+	@out=$$(gofmt -l $$(git ls-files '*.go')); \
 	  if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	go vet ./...
 	@if command -v golangci-lint >/dev/null 2>&1; then \
