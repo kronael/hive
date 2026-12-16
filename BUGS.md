@@ -102,6 +102,10 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   **Options:** (a) caller removes transient jobs and operator manages image,
   blob and log retention, (b) define automatic retention.
   **Default if nothing is decided:** (a).
+- **JOB-READ-WAITS** (LOW, design) — `Docker.Get` settles the name under its
+  lock, so a read of a job (a TLS `ask`, `job_logs`, `hive enter`) waits for an
+  in-flight `job_run` of the same name, up to its 30-second finish bound
+  (`job/docker.go`). no test — design.
 - **JOB-REPLACE-CRASH** (MED, ops) — A hard crash of hive or the host between
   stopping the old container and starting the new one leaves the old container
   stopped. The next `job_run` of the name, or `job_kill`, removes the unstarted
