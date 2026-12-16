@@ -2,13 +2,17 @@
 
 ## Develop
 
-Ask the operator for the hive host's Linux platform, such as `linux/arm64`.
-Use a base image for that platform. Bind the HTTP server to `0.0.0.0:8080`.
+Use a base image that lists `linux/amd64` or `linux/arm64`
+(`crane manifest "$base"`). The hive host runs one of them; start with
+`linux/amd64`. A job of the wrong platform fails to run with an exec format
+error in its `hive_job_logs`: push again with the other platform.
+Bind the HTTP server to `0.0.0.0:8080`.
 Store persistent files in `/data`. A new volume is root-owned unless the image
 sets the app user's ownership on `/data`.
 Each job has 1 CPU, 512 MiB of memory and a 64 MB in-memory root overlay.
-Include `sh` in the image for SSH. Use IP addresses for direct connections
-to sibling jobs. Pack the server and its files into a tar layer. Use `tar -tf`
+Include `sh` in the image for SSH. Reach a sibling job at its public URL
+`https://<name>.<D>/`: job addresses change on every replace and no tool
+returns them. Pack the server and its files into a tar layer. Use `tar -tf`
 to check that the paths are relative to the image root.
 
 ## Test
@@ -24,22 +28,25 @@ Create a key once with
 of `~/.ssh/hive.pub` as `public_key`. Write the returned `certificate` to
 `~/.ssh/hive-cert.pub` and `known_host` to `~/.ssh/hive-known-host`, each with a
 final newline. The first field of `known_host` is the hive domain `D`.
+The recipe below reads `D` from the `aud` claim of `HIVE_PUSH_TOKEN`, so a
+push needs no certificate.
 
 Set `base` to the base image reference, `layer` to the tar path, and `image`
 to one tagged repository directly below your folder, such as `acme/app:1`
-for folder `acme`. Set `platform` to the Linux platform from the operator.
+for folder `acme`. Set `platform` to `linux/amd64` or `linux/arm64`.
 
 ```sh
 (
     set -eu
-    D=$(cut -d ' ' -f1 "$HOME/.ssh/hive-known-host")
     : "${HIVE_PUSH_TOKEN:?push token required}"
+    D=$(printf '%s' "$HIVE_PUSH_TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null |
+        jq -r '.aud | if type == "array" then .[0] else . end')
     export DOCKER_CONFIG
     DOCKER_CONFIG=$(mktemp -d /tmp/hive-docker.XXXXXXXX)
     trap 'rm -f -- "$DOCKER_CONFIG/config.json"; rmdir -- "$DOCKER_CONFIG"' EXIT
     trap 'exit 1' HUP INT TERM
     printf '%s\n' "$HIVE_PUSH_TOKEN" | crane auth login "$D" -u hive --password-stdin
-    crane append --platform "${platform:?hive host platform required}" --base "$base" \
+    crane append --platform "${platform:?platform required}" --base "$base" \
         --new_layer "$layer" --new_tag "$D/$image"
 )
 ```

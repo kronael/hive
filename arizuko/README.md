@@ -33,17 +33,27 @@ back through ancestors to `root`, so a missing secret can give a folder
 its ancestor's hive identity. Reserve `HIVE_TOKEN` for folder secrets. User
 secrets take precedence in the connector.
 
-Deny shell access to the job token in the folder and to both token names
-in its descendants. Denies override `shell:env:*`.
+Deny shell access to the job token in the folder and in its descendants.
+Denies override `shell:env:*` and every named allow, so never deny
+`HIVE_PUSH_TOKEN` across `$folder/*/**`: a descendant that deploys needs it.
 
 ```sh
-arizuko group -i "$instance" grant "folder:$folder" "$folder" shell:env:HIVE_TOKEN --effect deny
 descendants="$folder/*/**"
-for key in HIVE_TOKEN HIVE_PUSH_TOKEN
-do
-    arizuko group -i "$instance" grant "folder:$descendants" "$descendants" "shell:env:$key" --effect deny
-done
+arizuko group -i "$instance" grant "folder:$folder" "$folder" shell:env:HIVE_TOKEN --effect deny
+arizuko group -i "$instance" grant "folder:$descendants" "$descendants" shell:env:HIVE_TOKEN --effect deny
 ```
+
+A folder without its own `HIVE_PUSH_TOKEN` secret reads its nearest ancestor's.
+For each descendant `$child` of a deployer that does not deploy, deny the push
+token, and do so when you create the folder.
+
+```sh
+arizuko group -i "$instance" grant "folder:$child" "$child" shell:env:HIVE_PUSH_TOKEN --effect deny
+```
+
+A descendant that deploys follows this guide for its own path with its own
+tokens and pushes `<its path>/<repo>`. The parent's token pushes only
+`$folder/<repo>`.
 
 For a deployer, allow the push token and the five tools.
 
@@ -68,6 +78,9 @@ arizuko group -i "$instance" grant "folder:$folder" "$folder" mcp:hive_job_logs
 In a `role:world` folder, granted hive calls wait for human approval by default.
 
 Capture the job token directly so its value stays out of shell history.
+`arizuko secret set` takes the value only as `--value`, so each token is in
+the arizuko host's process arguments while the command runs
+([AUTH-SECRET-ARGV](../BUGS.md#identity-and-credentials)).
 
 ```sh
 (
@@ -87,6 +100,14 @@ For a deployer, also capture a separate push token.
 )
 ```
 
+## Renew tokens
+
+Both tokens expire after 720 hours. Then every `hive_*` tool and push fails with
+401 `invalid token`, and an SSH certificate ends with its bearer. The agent
+cannot renew them. Before day 30, the instance operator runs the two commands
+above again for each folder. `secret set` replaces the stored value. The old
+bearer stays valid until it expires.
+
 ## Egress
 
 Set `base_registry` to the base image's registry hostname.
@@ -96,4 +117,10 @@ arizuko network -i "$instance" allow "$folder" "$D"
 arizuko network -i "$instance" allow "$folder" "$base_registry"
 ```
 
-Allow any separate hosts the base registry uses for auth or blobs.
+Allow any separate hosts the base registry uses for auth or blobs. For Docker
+Hub, `docker.io` covers `registry-1.docker.io` and `auth.docker.io`. Also allow
+its blob host:
+
+```sh
+arizuko network -i "$instance" allow "$folder" production.cloudflare.docker.com
+```
