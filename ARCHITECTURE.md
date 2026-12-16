@@ -87,13 +87,12 @@ running, with a fresh 30-second bound. `job_kill` removes the container
 before removing the volume and releasing the name. A first deploy that fails
 before a container exists removes the volume it created.
 
-One settle step, under the name lock, finishes a replace that stopped early. A
-`next-hive-<name>` with label `hive.job=<name>` and the owner of the volume
-`hive-<name>` takes the name when it is running or has started and exited (the
-old container is removed first) and is removed when it never started. Run, Kill and
-Get settle under the name lock. Startup also attempts settlement for each
-valid `next-hive-<name>`. Run returns 409 if the temporary name is foreign or a
-foreign container blocks the rename. On SIGTERM, hive cancels requests and
+Run, Kill and Get settle a replace that stopped early, under the name lock, and
+startup settles each valid `next-hive-<name>`. Afterwards the job name holds
+the container that was running, the replacement if both ran. An exited
+replacement that started takes the name only when the old container is not
+running. A replacement that never started is removed. Run returns 409 if the
+temporary name is foreign or a foreign container blocks the rename. On SIGTERM, hive cancels requests and
 waits up to 40 seconds. An in-progress pull can cancel. After hive detaches
 the replacement from the request context, the replacement has 30 seconds to
 finish. A hard crash between stopping the old container and starting the new

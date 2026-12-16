@@ -59,6 +59,7 @@ indented as shown.
 
 ```yaml
     - hosts: hive.example.com
+      force_handlers: true
       roles: [common, rsyslog, hive]
 ```
 
@@ -122,11 +123,24 @@ The last request prints `hello`. To enter the job, use OpenSSH in the same shell
 ## Upgrade
 
 Rebuild for the server. Render its deploy helper and rerun the play.
+The play runs `common`, which upgrades every installed package and
+`docker.io`. A Docker upgrade restarts dockerd and with it every job:
+service jobs restart and transient jobs end.
 A binary change restarts hive.
 An environment change restarts hive and Caddy. Changes to unit files, other
 box files or the Docker runtime configuration have [their own restart rules](ARCHITECTURE.md#upgrade-restarts).
 The role requires the Docker networks `hive` and `hivebox` to use bridges
 with matching names.
+If a run stops between copying files and restarting units, see
+[BUGS.md](BUGS.md#operations).
+
+## Reboot and troubleshooting
+
+After a reboot systemd starts the box units and Docker restarts jobs run with
+`restart: true`. Transient jobs stay stopped and writes outside `/data` are
+lost ([JOB-TRANSIENT-RESTART](BUGS.md#resources-and-storage)).
+If `/health` fails, read `journalctl -u hive -u hivebox-proxy -u hivebox-registry -u hive-firewall`
+and the hive log under `/srv/log/<hostname>/hive/`.
 
 ## Backup and restore
 
@@ -135,7 +149,9 @@ with matching names.
    owner and exact image. Save the original job request if available. Docker
    inspection records the effective command and environment with image
    defaults merged in. Use a private backup directory because the environment
-   can contain credentials. Set `job` to each job's name and run as root.
+   can contain credentials. List the jobs with
+   `docker container ls -a --filter label=hive.job --format '{{.Label "hive.job"}} {{.State}}'`,
+   set `job` to each job's name and run as root.
 
    ```sh
    (
@@ -159,10 +175,14 @@ with matching names.
    A pinned reference stays intact. For a tag, use a matching registry digest
    from the inspected image ID. Resolve any missing digest before continuing.
 2. Stop `hive.service`, `hivebox-proxy.service`, `hivebox-registry.service` and
-   the job containers with `docker stop` for the jobs. Back up `/srv/key/hive`,
+   the job containers with `docker stop` for the jobs. Docker keeps a container
+   stopped by hand down through restarts and reboots. Back up `/srv/key/hive`,
    `/srv/data/hive` and `/etc/hive/registry.env`. For every hive-owned volume,
    use `docker volume inspect` to record its name and `hive.owner` label and
    back up the contents of its `Mountpoint`. Preserve file modes and ownership.
+   On the source host, restart what you stopped:
+   `systemctl start hivebox-registry hivebox-proxy hive` and `docker start "hive-$job"`
+   for each job recorded as running.
 3. On a target with Docker ready, restore the saved box files before running
    the play. Recreate each volume with
    `docker volume create --label "hive.owner=$owner" "hive-$job"`
