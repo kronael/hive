@@ -67,6 +67,26 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   **Options:** (a) keep lookup and grants as configured, (b) add a folder-only
   lookup and require named shell grants. **Default if nothing is decided:**
   (a), with per-folder tokens and shell denies from [the package guide](arizuko/README.md#credentials-and-grants).
+- **AUTH-FOLDER-REASSIGN** (HIGH, design) — Hive binds jobs, volumes and
+  registry repositories to the folder path in the token. `group rm` stops the
+  folder's runs and deletes its arizuko records, but its hive jobs, volumes
+  and repositories stay. A new group registered at the same path gets the same
+  claim, so its tokens read the old jobs' logs, enter a running job, reach its
+  `/data` and overwrite its image tags, long after every old token expired
+  (`auth.ValidOwner`, arizuko `cmd/arizuko/group_rm.go`, `routd/mcp.go`,
+  `cmd/arizuko/token.go`). Owner decision. no test — design.
+  **Options:** (a) operators clear a folder before removing it, (b) tokens
+  carry a per-registration folder id and hive claims bind to it.
+  **Recommended:** (b). **Default if nothing is decided:** (a): `job_kill`
+  every job of the folder before `group rm`; registry repositories stay, so
+  a new owner of the path can read and overwrite them.
+- **AUTH-SECRET-ARGV** (MED, config) — `arizuko secret set` takes the value
+  only as `--value`, so the 30-day bearer in [the package guide](arizuko/README.md#credentials-and-grants)
+  is in the arizuko host's process arguments while the command runs
+  (arizuko `cmd/arizuko/secret.go::parseSecretSet`). The gap is in arizuko.
+  no test — config.
+  **Options:** (a) the guide states the exposure, (b) arizuko reads the value
+  from stdin with `--value -`. **Default if nothing is decided:** (a).
 
 ## Resources and storage
 
@@ -168,6 +188,32 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Operations
 
+- **ROLE-INTERRUPTED-UPGRADE** (MED, ops) — The role copies the binary, units
+  and firewall rules before it restarts units. A run killed between the two
+  (the play's `force_handlers: true` covers a failed task, not a killed run)
+  leaves the new files installed, so the next run sees no change and restarts
+  nothing. The old firewall rules or binary stay active (minsrv
+  `ansible/roles/hive/handlers/main.yml`). Owner decision. no test — ops.
+  **Options:** (a) the operator restarts the box units after a killed run:
+  `systemctl restart hive-firewall`, which restarts hive, Caddy and the
+  registry through `Requires=`, (b) the role restarts a unit whose installed
+  file differs from the one it loaded. **Default if nothing is decided:** (a).
+- **ROLE-PRESET-DEFAULTS** (MED, config) — The role refuses a host that lacks
+  `gvisor_channel`, `runsc_args` and `allowed_users: [hive]` instead of
+  setting them, so the operator types three values with one correct form
+  (minsrv `ansible/roles/hive/tasks/main.yml`, `common`'s `gvisor.yml`).
+  Owner decision. no test — config.
+  **Options:** (a) the role asserts and the README states the values,
+  (b) the role sets `runsc_args` and `allowed_users` and the channel
+  defaults to a pinned date. **Default if nothing is decided:** (a).
+- **OPS-NOT-PUBLISHED** (HIGH, ops) — No remote carries the three revisions
+  the setup needs: arizuko's `token issue bearer --aud` and receiver checks,
+  minsrv's `hive` role and this repository. The README's steps fail
+  on a published arizuko with `flag provided but not defined: -aud`. Owner
+  decision. no test — ops.
+  **Options:** (a) keep the revisions local until the owner publishes them,
+  (b) publish the three together and name their revisions in the README.
+  **Default if nothing is decided:** (a).
 - **ROLE-PORT-RACE** (LOW, ops) — The role inspects the box containers, then
   lists listeners with `ss`. A crash-looping box container absent at the
   inspect and back at the `ss` makes its docker-proxy look foreign, and the
