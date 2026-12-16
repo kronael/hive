@@ -178,7 +178,7 @@ func TestDocker(t *testing.T) {
 
 	d, err := NewDocker(ctx, Config{Network: testNet, Registry: addr, Runtime: "runsc"})
 	must(t, err)
-	if none, err := d.List(ctx); err != nil || none == nil || len(testJobs(none)) != 0 {
+	if none, err := d.List(ctx, testOwner); err != nil || none == nil || len(testJobs(none)) != 0 {
 		t.Fatalf("List before the test's jobs = %v, %v, want a non-nil slice without them", none, err)
 	}
 	web := Job{Name: testPrefix + "web", Owner: testOwner, Image: "acme/busybox:1", Cmd: longCmd, Restart: true}
@@ -236,7 +236,7 @@ func TestDocker(t *testing.T) {
 		if out != "hi\n" {
 			t.Errorf("logs = %q", out)
 		}
-		all, err := d.List(ctx)
+		all, err := d.List(ctx, testOwner)
 		must(t, err)
 		if !slices.IsSortedFunc(all, func(a, b Status) int { return strings.Compare(a.Name, b.Name) }) {
 			t.Errorf("list is not sorted: %+v", all)
@@ -489,7 +489,7 @@ func TestDocker(t *testing.T) {
 		if _, err := cli.VolumeInspect(ctx, prefix+testPrefix+"stray"); err == nil {
 			t.Error("Run left a volume for the unlabeled container")
 		}
-		all, err := d.List(ctx)
+		all, err := d.List(ctx, testOwner)
 		must(t, err)
 		for _, s := range all {
 			if s.Name == testPrefix+"stray" {
@@ -548,7 +548,7 @@ func TestDocker(t *testing.T) {
 		})
 	})
 
-	t.Run("anonymous volumes go with the container", func(t *testing.T) {
+	t.Run("image volumes survive a replace and go with Kill", func(t *testing.T) {
 		vol := Job{Name: testPrefix + "vol", Owner: testOwner, Image: "acme/registry:3", Restart: true}
 		before := volumeNames(t, cli)
 		extra := func() []string {
@@ -558,29 +558,44 @@ func TestDocker(t *testing.T) {
 					out = append(out, n)
 				}
 			}
+			slices.Sort(out)
 			return out
 		}
-		_, err := d.Run(ctx, vol)
+		first, err := d.Run(ctx, vol)
 		must(t, err)
-		first := extra()
-		if len(first) != 2 || !slices.Contains(first, prefix+testPrefix+"vol") {
-			t.Fatalf("new volumes after run = %v", first)
+		kept := extra()
+		if len(kept) != 2 || !slices.Contains(kept, prefix+testPrefix+"vol") {
+			t.Fatalf("new volumes after run = %v", kept)
 		}
+		_, err = execOut(cli, first.ID, "sh", "-c", "echo one >/var/lib/registry/f")
+		must(t, err)
 		st, err := d.Run(ctx, vol)
 		must(t, err)
-		got := extra()
-		if len(got) != 2 || !slices.Contains(got, prefix+testPrefix+"vol") {
-			t.Errorf("new volumes after replace = %v", got)
+		if got := extra(); !slices.Equal(got, kept) {
+			t.Errorf("volumes after replace = %v, want %v", got, kept)
 		}
-		for _, n := range got {
-			if n != prefix+testPrefix+"vol" && slices.Contains(first, n) {
-				t.Errorf("the replaced container's anonymous volume %s survives", n)
-			}
+		out, err := execOut(cli, st.ID, "cat", "/var/lib/registry/f")
+		must(t, err)
+		if out != "one\n" {
+			t.Errorf("image volume file after replace = %q", out)
 		}
 		must(t, d.Kill(ctx, st))
 		if got := extra(); len(got) != 0 {
 			t.Errorf("new volumes after Kill = %v", got)
 		}
+	})
+
+	t.Run("a read settles a replace that stopped before its rename", func(t *testing.T) {
+		j := Job{Name: testPrefix + "reread", Owner: testOwner, Image: "acme/busybox:1", Cmd: longCmd, Restart: true}
+		cur, err := d.Run(ctx, j)
+		must(t, err)
+		must(t, cli.ContainerRename(ctx, cur.ID, nextPrefix+j.Name))
+		got, err := d.Get(ctx, j.Name)
+		must(t, err)
+		if got.ID != cur.ID {
+			t.Errorf("Get = %+v, want %s", got, cur.ID)
+		}
+		must(t, d.Kill(ctx, got))
 	})
 
 	t.Run("job resolves a public name", func(t *testing.T) {

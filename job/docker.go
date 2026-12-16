@@ -50,6 +50,7 @@ type Docker struct {
 	cli   *client.Client
 	cfg   Config
 	names nameLocks
+	limit time.Duration // bounds the cleanup after a request ends
 }
 
 func NewDocker(ctx context.Context, cfg Config) (*Docker, error) {
@@ -67,7 +68,7 @@ func NewDocker(ctx context.Context, cfg Config) (*Docker, error) {
 	if err := checkHost(info, cfg.Runtime); err != nil {
 		return nil, err
 	}
-	return &Docker{cli: cli, cfg: cfg, names: nameLocks{locks: map[string]*nameLock{}}}, nil
+	return &Docker{cli: cli, cfg: cfg, names: nameLocks{locks: map[string]*nameLock{}}, limit: FinishTime}, nil
 }
 
 func checkHost(info system.Info, runtime string) error {
@@ -146,6 +147,11 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 	case !client.IsErrNotFound(err):
 		return Status{}, err
 	}
+	_, err = d.cli.VolumeInspect(ctx, prefix+j.Name)
+	if err != nil && !client.IsErrNotFound(err) {
+		return Status{}, err
+	}
+	firstDeploy := err != nil
 	vol, err := d.cli.VolumeCreate(ctx, volume.CreateOptions{Name: prefix + j.Name, Labels: map[string]string{labelOwner: j.Owner}})
 	if err != nil {
 		return Status{}, err
@@ -153,27 +159,36 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 	if vol.Labels[labelOwner] != j.Owner {
 		return Status{}, ErrHeld
 	}
-	ctx, cancel := finish(ctx)
+	ctx, cancel := d.finish(ctx)
 	defer cancel()
-	created, err := d.cli.ContainerCreate(ctx, cfg, host, nil, nil, nextPrefix+j.Name)
-	if err != nil {
-		return Status{}, fmt.Errorf("%w: %w", ErrStart, err)
-	}
 	replaced := old.ContainerJSONBase != nil
 	if replaced {
 		if err := d.cli.ContainerStop(ctx, old.ID, container.StopOptions{}); err != nil {
-			d.discard(created.ID)
 			return Status{}, err
 		}
+		host.VolumesFrom = []string{old.ID}
 	}
-	if err := d.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
-		d.discard(created.ID)
-		if replaced && old.State.Running {
-			if rerr := d.cli.ContainerStart(ctx, old.ID, container.StartOptions{}); rerr != nil {
-				return Status{}, fmt.Errorf("%w: %w (the old job did not restart: %v)", ErrStart, err, rerr)
-			}
+	created, err := d.cli.ContainerCreate(ctx, cfg, host, nil, nil, nextPrefix+j.Name)
+	if err == nil {
+		if err = d.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
+			d.discard(created.ID)
 		}
-		return Status{}, fmt.Errorf("%w: %w", ErrStart, err)
+	}
+	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrStart, err)
+		switch {
+		case replaced && old.State.Running:
+			rctx, rcancel := d.bounded()
+			defer rcancel()
+			if rerr := d.cli.ContainerStart(rctx, old.ID, container.StartOptions{}); rerr != nil {
+				err = fmt.Errorf("%w (the old job did not restart: %v)", err, rerr)
+			}
+		case !replaced && firstDeploy:
+			rctx, rcancel := d.bounded()
+			defer rcancel()
+			_ = d.cli.VolumeRemove(rctx, prefix+j.Name, false)
+		}
+		return Status{}, err
 	}
 	if replaced {
 		if err := d.remove(ctx, old.ID); err != nil {
@@ -195,22 +210,29 @@ func (d *Docker) pull(ctx context.Context, ref string) error {
 	return jsonmessage.DisplayJSONMessagesStream(rc, io.Discard, 0, false, nil)
 }
 
-func finish(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), FinishTime)
+func (d *Docker) finish(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), d.limit)
 }
 
 func (d *Docker) remove(ctx context.Context, id string) error {
 	return d.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true})
 }
 
+// bounded is the context of cleanup that must run after the request's own ended.
+func (d *Docker) bounded() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), d.limit)
+}
+
 func (d *Docker) discard(id string) {
-	ctx, cancel := context.WithTimeout(context.Background(), FinishTime)
+	ctx, cancel := d.bounded()
 	defer cancel()
-	for range discardTries {
-		if d.remove(ctx, id) == nil {
+	for i := range discardTries {
+		if err := d.remove(ctx, id); err == nil || client.IsErrNotFound(err) {
 			return
 		}
-		time.Sleep(time.Second)
+		if i < discardTries-1 {
+			time.Sleep(time.Second)
+		}
 	}
 	// the leftover is not a job, and the next run of the name removes it
 }
@@ -237,7 +259,7 @@ func (d *Docker) settle(ctx context.Context, name string) (held bool, err error)
 	if err != nil {
 		return false, err
 	}
-	ctx, cancel := finish(ctx)
+	ctx, cancel := d.finish(ctx)
 	defer cancel()
 	old, err := d.cli.ContainerInspect(ctx, prefix+name)
 	oldRunning := err == nil && old.State != nil && old.State.Running
@@ -289,6 +311,10 @@ func (d *Docker) Get(ctx context.Context, name string) (Status, error) {
 	if !nameRe.MatchString(name) {
 		return Status{}, ErrNotFound
 	}
+	defer d.names.lock(name)()
+	if _, err := d.settle(ctx, name); err != nil {
+		return Status{}, err
+	}
 	return d.get(ctx, prefix+name)
 }
 
@@ -329,13 +355,18 @@ func (d *Docker) status(c types.ContainerJSON) (Status, bool) {
 	}, true
 }
 
-func (d *Docker) List(ctx context.Context) ([]Status, error) {
+// List returns the jobs of owner and its descendants. Only those containers are inspected.
+func (d *Docker) List(ctx context.Context, owner string) ([]Status, error) {
 	cs, err := d.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("label", labelJob))})
 	if err != nil {
 		return nil, err
 	}
 	out := []Status{}
 	for _, c := range cs {
+		name := c.Labels[labelJob]
+		if !auth.Owns(owner, c.Labels[labelOwner]) || !slices.Contains(c.Names, "/"+prefix+name) {
+			continue
+		}
 		st, err := d.get(ctx, c.ID)
 		if errors.Is(err, ErrNotFound) {
 			continue
@@ -366,7 +397,7 @@ func (d *Docker) Kill(ctx context.Context, st Status) error {
 	if !noVolume && vol.Labels[labelOwner] != cur.Owner {
 		return ErrHeld
 	}
-	ctx, cancel := finish(ctx)
+	ctx, cancel := d.finish(ctx)
 	defer cancel()
 	if err := d.remove(ctx, cur.ID); err != nil {
 		return err

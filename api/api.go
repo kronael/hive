@@ -29,7 +29,7 @@ const (
 type Jobs interface {
 	Run(ctx context.Context, j job.Job) (job.Status, error)
 	Get(ctx context.Context, name string) (job.Status, error)
-	List(ctx context.Context) ([]job.Status, error)
+	List(ctx context.Context, owner string) ([]job.Status, error)
 	Kill(ctx context.Context, st job.Status) error
 	Logs(ctx context.Context, id string, tail int) (string, error)
 }
@@ -114,9 +114,19 @@ func (s *Server) tls(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// audit writes the mutation line of msg: info on success, a warning with err on failure.
+func audit(msg string, err error, args ...any) {
+	if err != nil {
+		slog.Warn(msg, append(args, "err", err)...)
+		return
+	}
+	slog.Info(msg, args...)
+}
+
 func (s *Server) run(ctx context.Context, c auth.Caller, j job.Job) (any, error) {
 	j.Owner = c.Owner
 	if err := job.Validate(j); err != nil {
+		audit("job_run", err, "sub", c.Sub, "owner", c.Owner, "job", j.Name)
 		if errors.Is(err, job.ErrOutside) {
 			return nil, &refusal{http.StatusForbidden, err.Error()}
 		}
@@ -124,24 +134,15 @@ func (s *Server) run(ctx context.Context, c auth.Caller, j job.Job) (any, error)
 	}
 	st, err := s.Jobs.Run(ctx, j)
 	if err != nil {
+		audit("job_run", err, "sub", c.Sub, "owner", c.Owner, "job", j.Name)
 		return nil, err
 	}
-	slog.Info("job_run", "sub", c.Sub, "owner", c.Owner, "job", j.Name, "image_id", st.ImageID)
+	audit("job_run", nil, "sub", c.Sub, "owner", c.Owner, "job", j.Name, "image_id", st.ImageID)
 	return st, nil
 }
 
 func (s *Server) list(ctx context.Context, c auth.Caller) (any, error) {
-	all, err := s.Jobs.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	own := []job.Status{}
-	for _, st := range all {
-		if auth.Owns(c.Owner, st.Owner) {
-			own = append(own, st)
-		}
-	}
-	return own, nil
+	return s.Jobs.List(ctx, c.Owner)
 }
 
 func (s *Server) own(ctx context.Context, c auth.Caller, name string) (job.Status, error) {
@@ -154,14 +155,11 @@ func (s *Server) own(ctx context.Context, c auth.Caller, name string) (job.Statu
 
 func (s *Server) kill(ctx context.Context, c auth.Caller, name string) (any, error) {
 	st, err := s.own(ctx, c, name)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = s.Jobs.Kill(ctx, st)
 	}
-	if err := s.Jobs.Kill(ctx, st); err != nil {
-		return nil, err
-	}
-	slog.Info("job_kill", "sub", c.Sub, "owner", c.Owner, "job", name)
-	return nil, nil
+	audit("job_kill", err, "sub", c.Sub, "owner", c.Owner, "job", name)
+	return nil, err
 }
 
 func (s *Server) logs(ctx context.Context, c auth.Caller, name string, tail int) (any, error) {

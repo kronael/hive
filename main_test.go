@@ -74,9 +74,9 @@ func (noJobs) Run(context.Context, job.Job) (job.Status, error) { return job.Sta
 func (noJobs) Get(context.Context, string) (job.Status, error) {
 	return job.Status{}, job.ErrNotFound
 }
-func (noJobs) List(context.Context) ([]job.Status, error)        { return nil, nil }
-func (noJobs) Kill(context.Context, job.Status) error            { return nil }
-func (noJobs) Logs(context.Context, string, int) (string, error) { return "", nil }
+func (noJobs) List(context.Context, string) ([]job.Status, error) { return nil, nil }
+func (noJobs) Kill(context.Context, job.Status) error             { return nil }
+func (noJobs) Logs(context.Context, string, int) (string, error)  { return "", nil }
 
 func TestRun(t *testing.T) {
 	dir := t.TempDir()

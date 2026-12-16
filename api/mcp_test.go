@@ -50,11 +50,4 @@ func TestMCP(t *testing.T) {
 			t.Errorf("tools %v, want %v", names, want)
 		}
 	})
-
-	t.Run("refusal is an error result", func(t *testing.T) {
-		status, text := r.mcp(t, r.tokens["a"], kill("other"))
-		if status != 404 || text != "no such job" {
-			t.Errorf("%d %q", status, text)
-		}
-	})
 }

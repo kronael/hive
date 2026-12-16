@@ -76,13 +76,15 @@ func (f *fakeJobs) Get(_ context.Context, name string) (job.Status, error) {
 	return st, nil
 }
 
-func (f *fakeJobs) List(context.Context) ([]job.Status, error) {
+func (f *fakeJobs) List(_ context.Context, owner string) ([]job.Status, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls["List"]++
-	var out []job.Status
+	out := []job.Status{}
 	for _, st := range f.jobs {
-		out = append(out, st)
+		if auth.Owns(owner, st.Owner) {
+			out = append(out, st)
+		}
 	}
 	slices.SortFunc(out, func(a, b job.Status) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
@@ -333,6 +335,9 @@ func TestActions(t *testing.T) {
 				if c.has != "" && !strings.Contains(body, c.has) {
 					t.Errorf("body %q lacks %q", body, c.has)
 				}
+				if face == "mcp" && c.has == job.ErrNotFound.Error() && body != c.has {
+					t.Errorf("refusal text %q, want exactly %q", body, c.has)
+				}
 				if c.hasNot != "" && strings.Contains(body, c.hasNot) {
 					t.Errorf("body %q holds %q", body, c.hasNot)
 				}
@@ -447,6 +452,9 @@ func TestActions(t *testing.T) {
 		r.jobs.reset()
 		r.rest(t, r.tokens["a"], run("fresh", "a/app:1", nil))
 		r.rest(t, r.tokens["a"], kill("hello"))
+		r.jobs.runErr = fmt.Errorf("%w: boom", job.ErrStart)
+		r.rest(t, r.tokens["a"], run("bad", "a/app:1", nil))
+		r.rest(t, r.tokens["a"], kill("other"))
 		_, certBody := r.rest(t, r.tokens["a"], sshCertAction(line))
 		r.rest(t, r.tokens["a"], list())
 		var lines []map[string]any
@@ -459,12 +467,14 @@ func TestActions(t *testing.T) {
 			}
 			lines = append(lines, m)
 		}
-		if len(lines) != 3 {
+		if len(lines) != 5 {
 			t.Fatalf("%d lines: %s", len(lines), buf.String())
 		}
 		want := []map[string]any{
 			{"sub": "user:a", "owner": "a", "msg": "job_run", "job": "fresh", "image_id": "sha256:img"},
 			{"sub": "user:a", "owner": "a", "msg": "job_kill", "job": "hello"},
+			{"sub": "user:a", "owner": "a", "msg": "job_run", "job": "bad", "err": "job start failed: boom"},
+			{"sub": "user:a", "owner": "a", "msg": "job_kill", "job": "other", "err": job.ErrNotFound.Error()},
 			{"sub": "user:a", "owner": "a", "msg": "ssh_cert"},
 		}
 		for i, w := range want {
@@ -486,10 +496,10 @@ func TestActions(t *testing.T) {
 		if cert.KeyId != "user:a a" {
 			t.Errorf("key id %q", cert.KeyId)
 		}
-		if got := fmt.Sprint(lines[2]["serial"]); got != strconv.FormatUint(cert.Serial, 10) || cert.Serial == 0 {
+		if got := fmt.Sprint(lines[4]["serial"]); got != strconv.FormatUint(cert.Serial, 10) || cert.Serial == 0 {
 			t.Errorf("logged serial %s, certificate %d", got, cert.Serial)
 		}
-		if got := lines[2]["fingerprint"]; got != ssh.FingerprintSHA256(cert.Key) {
+		if got := lines[4]["fingerprint"]; got != ssh.FingerprintSHA256(cert.Key) {
 			t.Errorf("logged fingerprint %v, key %s", got, ssh.FingerprintSHA256(cert.Key))
 		}
 	})

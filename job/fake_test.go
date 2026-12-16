@@ -1,0 +1,185 @@
+package job
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/volume"
+	"github.com/docker/docker/client"
+)
+
+// fakeDaemon answers the Docker API routes it is given, "METHOD /path", and
+// answers 404 to every other.
+type fakeDaemon struct {
+	mu     sync.Mutex
+	calls  []string
+	bodies map[string][]byte
+	d      *Docker
+}
+
+type route func(w http.ResponseWriter, r *http.Request)
+
+func reply(status int, v any) route {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if v != nil {
+			_ = json.NewEncoder(w).Encode(v)
+		}
+	}
+}
+
+func newFake(t *testing.T, routes map[string]route) *fakeDaemon {
+	t.Helper()
+	f := &fakeDaemon{bodies: map[string][]byte{}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/v1.41")
+		f.mu.Lock()
+		f.calls = append(f.calls, key)
+		f.mu.Unlock()
+		if h, ok := routes[key]; ok {
+			h(w, r)
+			return
+		}
+		reply(http.StatusNotFound, map[string]string{"message": "no such " + key})(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	cli, err := client.NewClientWithOpts(client.WithHost("tcp://"+srv.Listener.Addr().String()), client.WithVersion("1.41"))
+	must(t, err)
+	f.d = &Docker{cli: cli, cfg: Config{Network: "n", Registry: "r", Runtime: "runsc"}, names: nameLocks{locks: map[string]*nameLock{}}, limit: 300 * time.Millisecond}
+	return f
+}
+
+func (f *fakeDaemon) index(call string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Index(f.calls, call)
+}
+
+func inspected(id, name, owner string, running bool) types.ContainerJSON {
+	return types.ContainerJSON{
+		ContainerJSONBase: &types.ContainerJSONBase{
+			ID: id, Name: "/hive-" + name,
+			State:      &types.ContainerState{Running: running, Status: "running"},
+			HostConfig: &container.HostConfig{},
+		},
+		Config: &container.Config{Image: "r/acme/app:1", Labels: map[string]string{labelJob: name, labelOwner: owner}},
+	}
+}
+
+func replaceRoutes(start route) map[string]route {
+	vol := volume.Volume{Name: "hive-app", Labels: map[string]string{labelOwner: "acme"}}
+	return map[string]route{
+		"POST /images/create":           reply(http.StatusOK, nil),
+		"GET /containers/hive-app/json": reply(http.StatusOK, inspected("old1", "app", "acme", true)),
+		"GET /volumes/hive-app":         reply(http.StatusOK, vol),
+		"POST /volumes/create":          reply(http.StatusOK, vol),
+		"POST /containers/old1/stop":    reply(http.StatusNoContent, nil),
+		"POST /containers/create": func(w http.ResponseWriter, r *http.Request) {
+			var body struct{ HostConfig container.HostConfig }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !slices.Equal(body.HostConfig.VolumesFrom, []string{"old1"}) {
+				reply(http.StatusBadRequest, map[string]string{"message": "candidate lacks VolumesFrom the old container"})(w, r)
+				return
+			}
+			reply(http.StatusCreated, container.CreateResponse{ID: "new1"})(w, r)
+		},
+		"POST /containers/new1/start": start,
+		"POST /containers/old1/start": reply(http.StatusNoContent, nil),
+		"DELETE /containers/new1":     reply(http.StatusNoContent, nil),
+	}
+}
+
+var app = Job{Name: "app", Owner: "acme", Image: "acme/app:1"}
+
+func TestReplaceOrder(t *testing.T) {
+	f := newFake(t, replaceRoutes(reply(http.StatusInternalServerError, map[string]string{"message": "no exec"})))
+	if _, err := f.d.Run(t.Context(), app); err == nil || !strings.Contains(err.Error(), "no exec") {
+		t.Fatalf("Run = %v, want the start error", err)
+	}
+	stop, create := f.index("POST /containers/old1/stop"), f.index("POST /containers/create")
+	if stop < 0 || create < stop {
+		t.Errorf("old stopped at %d, candidate created at %d: want the stop first (%v)", stop, create, f.calls)
+	}
+	if f.index("POST /containers/old1/start") < 0 {
+		t.Errorf("the old job was not restarted: %v", f.calls)
+	}
+}
+
+func TestRollbackAfterDeadline(t *testing.T) {
+	hang := func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+	f := newFake(t, replaceRoutes(hang))
+	_, err := f.d.Run(t.Context(), app)
+	if err == nil || strings.Contains(err.Error(), "did not restart") {
+		t.Fatalf("Run = %v, want a start error with the old job restarted", err)
+	}
+	if f.index("POST /containers/old1/start") < 0 {
+		t.Errorf("the old job was not restarted: %v", f.calls)
+	}
+}
+
+func TestDiscardAbsent(t *testing.T) {
+	routes := replaceRoutes(reply(http.StatusInternalServerError, map[string]string{"message": "no exec"}))
+	delete(routes, "DELETE /containers/new1")
+	f := newFake(t, routes)
+	start := time.Now()
+	_, _ = f.d.Run(t.Context(), app)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("Run took %v with the candidate already gone", took)
+	}
+	if n := strings.Count(strings.Join(f.calls, "\n"), "DELETE /containers/new1"); n != 1 {
+		t.Errorf("%d removals of an absent container, want 1", n)
+	}
+}
+
+func TestFirstDeployFailureFreesName(t *testing.T) {
+	for _, existed := range []bool{false, true} {
+		vol := volume.Volume{Name: "hive-app", Labels: map[string]string{labelOwner: "acme"}}
+		routes := map[string]route{
+			"POST /images/create":      reply(http.StatusOK, nil),
+			"POST /volumes/create":     reply(http.StatusOK, vol),
+			"DELETE /volumes/hive-app": reply(http.StatusNoContent, nil),
+			"POST /containers/create":  reply(http.StatusInternalServerError, map[string]string{"message": "disk full"}),
+		}
+		if existed {
+			routes["GET /volumes/hive-app"] = reply(http.StatusOK, vol)
+		}
+		f := newFake(t, routes)
+		if _, err := f.d.Run(t.Context(), app); err == nil {
+			t.Fatal("Run succeeded")
+		}
+		if got := f.index("DELETE /volumes/hive-app") >= 0; got == existed {
+			t.Errorf("volume existed %v, removed %v", existed, got)
+		}
+	}
+}
+
+func TestListInspectsOnlyOwn(t *testing.T) {
+	list := []types.Container{
+		{ID: "a1", Names: []string{"/hive-a"}, Labels: map[string]string{labelJob: "a", labelOwner: "acme"}},
+		{ID: "b1", Names: []string{"/hive-b"}, Labels: map[string]string{labelJob: "b", labelOwner: "other"}},
+		{ID: "c1", Names: []string{"/next-hive-c"}, Labels: map[string]string{labelJob: "c", labelOwner: "acme"}},
+	}
+	f := newFake(t, map[string]route{
+		"GET /containers/json":    reply(http.StatusOK, list),
+		"GET /containers/a1/json": reply(http.StatusOK, inspected("a1", "a", "acme", true)),
+		"GET /containers/b1/json": reply(http.StatusInternalServerError, map[string]string{"message": "broken"}),
+	})
+	got, err := f.d.List(t.Context(), "acme")
+	if err != nil || len(got) != 1 || got[0].Name != "a" {
+		t.Fatalf("List = %+v, %v, want job a only", got, err)
+	}
+	for _, c := range f.calls {
+		if strings.Contains(c, "b1") || strings.Contains(c, "c1") {
+			t.Errorf("List inspected an unrelated container: %s", c)
+		}
+	}
+}

@@ -79,18 +79,19 @@ exact owner. For owner `acme/web`, use `acme/web/app:1`. Results omit `env`.
 
 `job_run` drains the pull before replacing the container and keeps its volume.
 A lock per job name serializes run and kill of one name. Different names never
-wait on each other. A replace creates the new container as `next-hive-<name>`,
-stops the old one, starts the new one, then removes the old one and renames the
-new one to `hive-<name>`. On a start error, hive tries to remove the new
-container and restart the old one if it was running. The old container stops
-before the new one can write to `/data`. `job_kill` removes the container
-before removing the volume and releasing the name.
+wait on each other. A replace stops the old container, creates the new one as `next-hive-<name>`
+with `VolumesFrom` the old one, so image-declared volumes keep their data,
+starts it, removes the old one and renames the new one to `hive-<name>`. On a
+failure hive removes the new container and restarts the old one if it was
+running, with a fresh 30-second bound. `job_kill` removes the container
+before removing the volume and releasing the name. A first deploy that fails
+before a container exists removes the volume it created.
 
 One settle step, under the name lock, finishes a replace that stopped early. A
 `next-hive-<name>` with label `hive.job=<name>` and the owner of the volume
 `hive-<name>` takes the name when it is running or has started and exited (the
-old container is removed first) and is removed when it never started. Run and
-Kill settle under the name lock. Startup also attempts settlement for each
+old container is removed first) and is removed when it never started. Run, Kill and
+Get settle under the name lock. Startup also attempts settlement for each
 valid `next-hive-<name>`. Run returns 409 if the temporary name is foreign or a
 foreign container blocks the rename. On SIGTERM, hive cancels requests and
 waits up to 40 seconds. An in-progress pull can cancel. After hive detaches
