@@ -20,9 +20,11 @@ See [BUGS.md](BUGS.md) for limits on isolation, credentials, resources and SSH.
 
 ## Set up the box
 
-Use Debian 13, minsrv with gVisor in `common` and the `hive` role, and arizuko
-with `token issue bearer --aud` and the Go receiver checks for audience-bound
-tokens. Use Go 1.27.5 and Ansible on the controller.
+Use Debian 13 with Docker, gVisor `runsc` registered with
+`--overlay2=root:memory,size=64m`, and OpenSSH reading `sshd_config.d` with
+`AllowUsers` naming `hive`. minsrv's `common` role provides these. arizuko needs
+`token issue bearer --aud` and the Go receiver checks for audience-bound
+tokens. Use Go 1.27.5 on the build machine.
 [Publish authd's key set](arizuko/README.md#publish-the-key-set).
 
 Point DNS for `hive.example.com` and `*.hive.example.com` at the server.
@@ -38,10 +40,30 @@ and image platform, such as `amd64` or `arm64`. In the hive checkout, run
 GOOS=linux GOARCH=amd64 make build
 ```
 
-Follow minsrv's **Quick Start** for the operator login, SSH keys, deploy helper
-and inventory. In `ansible/host_vars/hive.example.com/vars`, set `security`,
-`users`, `production_users` and `repos` as directed there. Add the settings below.
-Set `hive_src` to the absolute path of the controller's hive checkout.
+Copy `dist/hive` and `box/` to the server, keeping the layout of the checkout
+(`dist/hive` beside `box/`). As root on the server, set the key set URL and run
+
+```sh
+HIVE_DOMAIN=hive.example.com HIVE_JWKS_URL=https://arizuko.example.com/v1/keys \
+    sh box/install.sh
+curl --fail-with-body -sS https://hive.example.com/health
+```
+
+`make install` runs the same script from a checkout. `HIVE_TLS_ISSUER` is
+optional. The installer refuses to run when another process holds port 80, 443
+or 5000, when runsc lacks the overlay flag or when a Docker network `hive` or
+`hivebox` has a different bridge name. It creates the `hive` user, the SSH
+CA, the registry secret, the networks, the units and the firewall rules, and
+starts the units. It installs `nftables` if `nft` is missing. A rerun
+changes and restarts only what differs, and prints a `changed:` line for each
+change. It never replaces an existing SSH CA or registry secret.
+
+With minsrv, follow its **Quick Start** for the operator login, SSH keys,
+deploy helper and inventory. In `ansible/host_vars/hive.example.com/vars`, set
+`security`, `users`, `production_users` and `repos` as directed there. Add the
+settings below. Set `hive_src` to the absolute path of the controller's hive
+checkout. The `hive` role copies `dist/hive` and `box/` to the server and runs
+the installer with the three `hive_*` values.
 
 ```yaml
 server: hive
@@ -66,7 +88,6 @@ indented as shown.
 ```sh
 make hosts
 ansible-playbook ansible/playbooks.yml -i ansible/hosts -l hive.example.com -u "$operator"
-curl --fail-with-body -sS https://hive.example.com/health
 ```
 
 For agent access, [install the package and connector](arizuko/README.md#install-the-package).
@@ -122,14 +143,15 @@ The last request prints `hello`. To enter the job, use OpenSSH in the same shell
 
 ## Upgrade
 
-Rebuild for the server. Render its deploy helper and rerun the play.
+Rebuild for the server and rerun the installer. With minsrv, render its
+deploy helper and rerun the play, which runs the installer after `common`.
 The play runs `common`, which upgrades every installed package and
 `docker.io`. A Docker upgrade restarts dockerd and with it every job:
 service jobs restart and transient jobs end.
 A binary change restarts hive.
 An environment change restarts hive and Caddy. Changes to unit files, other
 box files or the Docker runtime configuration have [their own restart rules](ARCHITECTURE.md#upgrade-restarts).
-The role requires the Docker networks `hive` and `hivebox` to use bridges
+The installer requires the Docker networks `hive` and `hivebox` to use bridges
 with matching names.
 If a run stops between copying files and restarting units, see
 [BUGS.md](BUGS.md#operations).
@@ -216,7 +238,8 @@ jwks=$(curl -fsS "$HIVE_JWKS_URL") &&
 | `lint` | Check formatting and run Go lint checks. |
 | `test` | Run short tests with the race detector. |
 | `e2e-host` | Start the privileged test container. Run it inside a disposable VM. |
-| `e2e-box` | Install the box in the test container. |
+| `install` | Run `box/install.sh` as the current user, which must be root. |
+| `e2e-box` | Install the box in the test container through minsrv's `hive` role. |
 | `test-e2e` | Test the installed box. Set `RUN` to select tests. |
 | `clean` | Remove build outputs, the test container and its Docker volume. |
 

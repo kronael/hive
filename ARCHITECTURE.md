@@ -33,8 +33,8 @@ stay down if the firewall unit fails to start.
   host. New connections from the bridge can reach TCP 80 and 443. With the
   default Docker proxy these ports serve the box's public URLs.
 
-Both networks have a bridge named after them, which the role asserts. The role
-installs `nftables` for the `nft` command. `hive-firewall.service` loads the rules.
+Both networks have a bridge named after them, which `box/install.sh` asserts. The installer
+installs `nftables` for the `nft` command if it is missing. `hive-firewall.service` loads the rules.
 
 ## Package flow and repository map
 
@@ -50,9 +50,9 @@ main ──► api ──┬──► auth ──► authd key set
 | `job/job.go`, `job/docker.go` | `Job`, `Status`, validation, docker storage and container presets. |
 | `api/api.go`, `api/mcp.go` | Shared actions and the REST and MCP mounts. |
 | `api/registry.go`, `api/ssh.go`, `api/enter.go` | Registry verdict, certificate signing and access checks for `docker exec`. |
-| `box/` | The four systemd units, the nftables ruleset, Caddyfile, sshd drop-in and the jobs' `resolv.conf`. The presets share the binary's network and registry constants, so minsrv copies them from the hive checkout. |
+| `box/` | `install.sh`, the four systemd units, the nftables ruleset, Caddyfile, sshd drop-in and the jobs' `resolv.conf`. The presets share the binary's network and registry constants, so the installer and minsrv's `hive` role take them from the hive checkout. |
 | `go.mod`, `Makefile`, `.golangci.yml`, `.pre-commit-config.yaml` | Module `github.com/kronael/hive`, Go 1.27 with toolchain `go1.27.5`, and the build, lint, test and e2e gates. |
-| `e2e/`, `e2e*_test.go` | Disposable systemd host, box install and checks. `make test-e2e` also runs `job.TestDocker` there. |
+| `e2e/`, `e2e*_test.go` | Disposable systemd host, box install through minsrv's `hive` role, and checks. `make test-e2e` also runs `job.TestDocker` there. |
 | `arizuko/` | Package manifest, installer, connector, operator guide and `ship` skill for webs, hubs and apps. The installer pins `crane` v0.22.1. The package and API live in the same repository. |
 
 The `docker/docker` v27.5.1 client negotiates the API version in `job.NewDocker`.
@@ -238,14 +238,14 @@ resolver at `127.0.0.11`. Caddy still resolves job names via Docker DNS.
 minsrv fetches the gVisor signing key from `https://gvisor.dev/archive.key`
 and runsc from `https://storage.googleapis.com/gvisor/releases`. The [setup](README.md#set-up-the-box)
 uses the same runsc flags as arizuko's `runed/gvisorhost.go`. See minsrv's `ansible/roles/common/tasks/gvisor.yml`
-and `ansible/roles/hive/tasks/main.yml`.
+and hive's `box/install.sh`.
 [Let's Encrypt rate limits](https://letsencrypt.org/docs/rate-limits/#new-certificates-per-registered-domain).
 
 ## Upgrade restarts
 
-The role restarts the unit that owns a changed unit file, hive binary,
+`box/install.sh` restarts the unit that owns a changed unit file, hive binary,
 Caddyfile or firewall ruleset. An environment change restarts hive and Caddy.
-The role restarts Caddy if it recreates the socket directory. A changed SSH
+It restarts Caddy if it recreates the socket directory. A changed SSH
 drop-in reloads sshd. Docker starts a job with the resolver file in place at
 container creation. Changes to Docker's daemon configuration restart Docker
 and can interrupt jobs.
