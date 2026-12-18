@@ -14,6 +14,9 @@ lint:
 test:
 	go test ./... -count=1 -short -race
 
+install:
+	sh box/install.sh
+
 DOCKER ?= docker
 MINSRV ?= ../minsrv
 RUN ?= .
@@ -59,4 +62,4 @@ clean:
 	$(DOCKER) rm -f -v hive-e2e-host
 	$(DOCKER) volume rm -f hive-e2e-docker
 
-.PHONY: build lint test clean e2e-host e2e-box test-e2e
+.PHONY: build lint test install clean e2e-host e2e-box test-e2e
