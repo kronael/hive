@@ -150,7 +150,7 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   **Default if nothing is decided:** (a).
 - **JOB-UPGRADE-NO-RECREATE** (MED, ops) — A hive binary update restarts the
   daemon. Running jobs keep their CPU, DNS and log settings until their next
-  `job_run` (`containerSpec`, minsrv `ansible/roles/hive/handlers/main.yml`).
+  `job_run` (`containerSpec`, `box/install.sh`).
   Owner decision. no test — ops.
   **Options:** (a) resubmit jobs after an upgrade, (b) recreate jobs on
   upgrade. **Default if nothing is decided:** (a).
@@ -192,15 +192,14 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Operations
 
-- **ROLE-INTERRUPTED-UPGRADE** (MED, ops) — The role copies the binary, units
-  and firewall rules before it restarts units. A run killed between the two
-  (the play's `force_handlers: true` covers a failed task, not a killed run)
-  leaves the new files installed, so the next run sees no change and restarts
-  nothing. The old firewall rules or binary stay active (minsrv
-  `ansible/roles/hive/handlers/main.yml`). Owner decision. no test — ops.
+- **INSTALL-INTERRUPTED-UPGRADE** (MED, ops) — `box/install.sh` copies the
+  binary, units and firewall rules before it restarts units. A run killed
+  between the two leaves the new files installed, so the next run sees no
+  change and restarts nothing. The old firewall rules or binary stay active.
+  Owner decision. no test — ops.
   **Options:** (a) the operator restarts the box units after a killed run:
   `systemctl restart hive-firewall`, which restarts hive, Caddy and the
-  registry through `Requires=`, (b) the role restarts a unit whose installed
+  registry through `Requires=`, (b) the installer restarts a unit whose installed
   file differs from the one it loaded. **Default if nothing is decided:** (a).
 - **ROLE-PRESET-DEFAULTS** (MED, config) — The role refuses a host that lacks
   `gvisor_channel`, `runsc_args` and `allowed_users: [hive]` instead of
