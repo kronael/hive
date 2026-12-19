@@ -325,9 +325,6 @@ func (d *Docker) Get(ctx context.Context, name string) (Status, error) {
 		return Status{}, ErrNotFound
 	}
 	defer d.names.lock(name)()
-	if _, err := d.settle(ctx, name); err != nil {
-		return Status{}, err
-	}
 	return d.get(ctx, prefix+name)
 }
 

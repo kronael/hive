@@ -87,11 +87,11 @@ running, with a fresh 30-second bound. `job_kill` removes the container
 before removing the volume and releasing the name. A first deploy that fails
 before a container exists removes the volume it created.
 
-Run, Kill and Get settle a replace that stopped early, under the name lock, and
+Run and Kill settle a replace that stopped early, under the name lock, and
 startup settles each valid `next-hive-<name>`. Afterwards the job name holds
 the container that was running, the replacement if both ran. An exited
 replacement that started takes the name only when the old container is not
-running. A replacement that never started is removed. Run returns 409 if the
+running. A replacement that never started is removed. A read does not settle. Run returns 409 if the
 temporary name is foreign or a foreign container blocks the rename. On SIGTERM, hive cancels requests and
 waits up to 40 seconds. An in-progress pull can cancel. After hive detaches
 the replacement from the request context, the replacement has 30 seconds to

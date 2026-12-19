@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -330,6 +331,27 @@ func (h *replaceWorld) job() string {
 		}
 	}
 	return "absent"
+}
+
+// A lookup of job app by a second process, `hive enter` with its
+// own name locks) leaves a replace the daemon is running alone.
+func TestReadDuringReplace(t *testing.T) {
+	for _, when := range []string{"while the replacement starts", "once the replacement runs"} {
+		t.Run(when, func(t *testing.T) {
+			h, f := newReplaceWorld(t)
+			enter := &Docker{cli: f.d.cli, cfg: f.d.cfg, names: nameLocks{locks: map[string]*nameLock{}}, limit: f.d.limit}
+			login := func() { _, _ = enter.Get(context.Background(), "app") }
+			if when == "while the replacement starts" {
+				h.starting = login
+			} else {
+				h.started = login
+			}
+			_, err := f.d.Run(t.Context(), app)
+			if got := h.job(); err != nil || got != "new1 running" {
+				t.Errorf("job_run with one login %s: err = %v, job app is %s, want no error and new1 running\ndocker calls: %v", when, err, got, f.calls)
+			}
+		})
+	}
 }
 
 // A healthy service job is replaced by one whose command exits at once, so

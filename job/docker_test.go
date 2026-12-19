@@ -585,19 +585,6 @@ func TestDocker(t *testing.T) {
 		}
 	})
 
-	t.Run("a read settles a replace that stopped before its rename", func(t *testing.T) {
-		j := Job{Name: testPrefix + "reread", Owner: testOwner, Image: "acme/busybox:1", Cmd: longCmd, Restart: true}
-		cur, err := d.Run(ctx, j)
-		must(t, err)
-		must(t, cli.ContainerRename(ctx, cur.ID, nextPrefix+j.Name))
-		got, err := d.Get(ctx, j.Name)
-		must(t, err)
-		if got.ID != cur.ID {
-			t.Errorf("Get = %+v, want %s", got, cur.ID)
-		}
-		must(t, d.Kill(ctx, got))
-	})
-
 	t.Run("job resolves a public name", func(t *testing.T) {
 		if _, err := net.LookupHost("example.com"); err != nil {
 			t.Skipf("host has no outbound DNS: %v", err)
