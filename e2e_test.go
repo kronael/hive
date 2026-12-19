@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -887,4 +888,63 @@ func TestBox(t *testing.T) {
 			t.Fatalf("the proxy does not reach hive after the role recreated its socket directory: %v", err)
 		}
 	})
+}
+
+// TestCraneDeploy runs the Deploy recipe of arizuko/skills/ship/app.md
+// as written, with the crane that arizuko/install.sh installs, against the box,
+// then runs the pushed image as a job. HIVE_E2E_CRANE names the crane binary.
+func TestCraneDeploy(t *testing.T) {
+	b := setup(t)
+	crane := os.Getenv("HIVE_E2E_CRANE")
+	if crane == "" {
+		t.Skip("HIVE_E2E_CRANE is not set")
+	}
+	guide, err := os.ReadFile("arizuko/skills/ship/app.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile("(?s)```sh\n(.*?)```").FindSubmatch(guide)
+	if m == nil || !strings.Contains(string(m[1]), "crane append") {
+		t.Fatal("app.md has no crane recipe as its first sh block")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "crane.txt"), []byte("crane\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	layer := filepath.Join(dir, "layer.tar")
+	must(t, "tar", "-cf", layer, "-C", dir, "crane.txt")
+
+	recipe := exec.Command("sh", "-c", string(m[1]))
+	recipe.Env = append(os.Environ(),
+		"PATH="+filepath.Dir(crane)+":"+os.Getenv("PATH"),
+		"HOME="+dir,
+		"SSL_CERT_FILE="+caddyRoot,
+		"HIVE_PUSH_TOKEN="+b.tok["a.push_token"],
+		"base=busybox:1", "layer="+layer, "image=a/crane:1", "platform=linux/amd64")
+	out, err := recipe.CombinedOutput()
+	t.Logf("recipe output:\n%s", out)
+	if err != nil {
+		t.Fatalf("the app.md deploy recipe failed: %v", err)
+	}
+
+	t.Cleanup(func() { _, _ = sh("", "docker", "rmi", "127.0.0.1:5000/a/crane:1") })
+	b.killLater(t, "crane")
+	b.run(t, b.tok["a.token"], "crane", job.Job{Image: "a/crane:1", Restart: true,
+		Cmd: []string{"sh", "-c", "cp /crane.txt /data/index.html; exec httpd -f -p 8080 -h /data"}})
+	b.waitURL(t, "crane", "crane")
+}
+
+// TestProxyResolves has the proxy container look up the ACME directory
+// host that the box's own resolver answers. The host's resolver has a private
+// address here, and the proxy's queries leave through the jobs' bridge.
+func TestProxyResolves(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs inside the throwaway host")
+	}
+	const name = "acme-v02.api.letsencrypt.org"
+	t.Logf("host resolver: %s", must(t, "grep", "nameserver", "/etc/resolv.conf"))
+	must(t, "getent", "hosts", name)
+	if out, err := sh("", "docker", "exec", "hivebox-proxy", "nslookup", "-timeout=3", name); err != nil {
+		t.Fatalf("the host resolves %s and the proxy container does not: %v: %s", name, err, out)
+	}
 }

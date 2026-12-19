@@ -220,7 +220,8 @@ The optional SSH tunnel uses arizuko's folder egress policy in `egress/proxy.go`
 
 Jobs share the Docker network `hive` and reach each other's ports by IP. They use
 the public resolvers in `box/resolv.conf` because runsc cannot reach Docker's
-resolver at `127.0.0.11`. Caddy still resolves job names via Docker DNS.
+resolver at `127.0.0.11`. Caddy resolves job names via Docker DNS and gets the same public resolvers for
+external names (`--dns` in its unit), because the filter drops queries to a private host resolver.
 
 ## Each service in the box has one job
 

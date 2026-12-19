@@ -13,7 +13,7 @@ Restart=always
 ExecStartPre=-/bin/bash -c '/usr/bin/docker rm -f hivebox-proxy >/dev/null 2>&1'
 ExecStop=/bin/bash -c '/usr/bin/docker rm -f hivebox-proxy >/dev/null 2>&1'
 ExecStart=/usr/bin/docker run -i --rm --name hivebox-proxy --label hive.box=1 \
-    --network hive --network hivebox \
+    --network hive --network hivebox --dns 1.1.1.1 --dns 9.9.9.9 \
     -p 80:80 -p 443:443 \
     --env-file /etc/hive/hive.env \
     -v /etc/hive/Caddyfile:/etc/caddy/Caddyfile:ro \
