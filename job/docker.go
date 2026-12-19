@@ -195,7 +195,7 @@ func (d *Docker) Run(ctx context.Context, j Job) (Status, error) {
 			return Status{}, err
 		}
 	}
-	if err := d.cli.ContainerRename(ctx, created.ID, prefix+j.Name); err != nil {
+	if err := d.rename(ctx, created.ID, j.Name); err != nil {
 		return Status{}, err
 	}
 	return d.get(ctx, created.ID)
@@ -276,7 +276,20 @@ func (d *Docker) settle(ctx context.Context, name string) (held bool, err error)
 	} else if !client.IsErrNotFound(err) {
 		return false, err
 	}
-	return false, d.cli.ContainerRename(ctx, next.ID, prefix+name)
+	return false, d.rename(ctx, next.ID, name)
+}
+
+// rename gives a container its job's name. Docker cannot rename a container
+// that is between restarts, so that one is stopped for the rename.
+func (d *Docker) rename(ctx context.Context, id, name string) error {
+	err := d.cli.ContainerRename(ctx, id, prefix+name)
+	if err == nil || d.cli.ContainerStop(ctx, id, container.StopOptions{}) != nil {
+		return err
+	}
+	if err := d.cli.ContainerRename(ctx, id, prefix+name); err != nil {
+		return err
+	}
+	return d.cli.ContainerStart(ctx, id, container.StartOptions{})
 }
 
 // Settle runs settle for every next-hive-<name> container.

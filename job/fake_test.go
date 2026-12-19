@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -181,5 +182,171 @@ func TestListInspectsOnlyOwn(t *testing.T) {
 		if strings.Contains(c, "b1") || strings.Contains(c, "c1") {
 			t.Errorf("List inspected an unrelated container: %s", c)
 		}
+	}
+}
+
+// replaceWorld is a dockerd holding the containers of job app: old1, the running
+// job, then new1 and new2 as replaces create them. It answers as a real
+// dockerd does.
+type replaceWorld struct {
+	mu       sync.Mutex
+	name     map[string]string // container id -> name, absent once removed
+	state    map[string]string // container id -> created, running, restarting or exited
+	crash    bool              // new1's command exits at once, under restart: true
+	starting func()            // runs while dockerd starts new1
+	started  func()            // runs once new1 is running
+	doomed   bool              // new1 was removed while it started
+	made     int               // containers created
+}
+
+func errReply(status int, text string) route {
+	return reply(status, map[string]string{"message": text})
+}
+
+func (h *replaceWorld) routes() map[string]route {
+	vol := volume.Volume{Name: "hive-app", Labels: map[string]string{labelOwner: "acme"}}
+	locked := func(f func(w http.ResponseWriter, r *http.Request)) route {
+		return func(w http.ResponseWriter, r *http.Request) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			f(w, r)
+		}
+	}
+	routes := map[string]route{
+		"POST /images/create":   reply(http.StatusOK, nil),
+		"GET /volumes/hive-app": reply(http.StatusOK, vol),
+		"POST /volumes/create":  reply(http.StatusOK, vol),
+		"POST /containers/create": locked(func(w http.ResponseWriter, r *http.Request) {
+			h.made++
+			id := "new" + strconv.Itoa(h.made)
+			h.name[id], h.state[id] = r.URL.Query().Get("name"), "created"
+			reply(http.StatusCreated, container.CreateResponse{ID: id})(w, r)
+		}),
+	}
+	for _, id := range []string{"old1", "new1", "new2"} {
+		routes["POST /containers/"+id+"/stop"] = locked(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := h.name[id]; !ok {
+				errReply(http.StatusNotFound, "No such container: "+id)(w, r)
+				return
+			}
+			h.state[id] = "exited"
+			reply(http.StatusNoContent, nil)(w, r)
+		})
+		routes["DELETE /containers/"+id] = locked(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := h.name[id]; !ok {
+				errReply(http.StatusNotFound, "No such container: "+id)(w, r)
+				return
+			}
+			if h.state[id] == "starting" {
+				h.doomed = true // dockerd finishes the start, then kills and removes the container
+			} else {
+				delete(h.name, id)
+			}
+			reply(http.StatusNoContent, nil)(w, r)
+		})
+		routes["POST /containers/"+id+"/rename"] = locked(func(w http.ResponseWriter, r *http.Request) {
+			to := r.URL.Query().Get("name")
+			switch _, ok := h.name[id]; {
+			case !ok:
+				errReply(http.StatusNotFound, "No such container: "+id)(w, r)
+			case h.name[id] == to:
+				errReply(http.StatusInternalServerError, "Renaming a container with the same name as its current name")(w, r)
+			case h.state[id] == "restarting":
+				errReply(http.StatusInternalServerError, "sandbox of "+id+" not found")(w, r)
+			default:
+				h.name[id] = to
+				reply(http.StatusNoContent, nil)(w, r)
+			}
+		})
+		routes["POST /containers/"+id+"/start"] = func(w http.ResponseWriter, r *http.Request) {
+			h.mu.Lock()
+			if _, ok := h.name[id]; !ok {
+				h.mu.Unlock()
+				errReply(http.StatusNotFound, "No such container: "+id)(w, r)
+				return
+			}
+			h.state[id] = "starting"
+			h.mu.Unlock()
+			if id == "new1" && h.starting != nil {
+				h.starting()
+			}
+			h.mu.Lock()
+			h.state[id] = "running"
+			if id == "new1" && h.crash {
+				h.state[id] = "restarting"
+			}
+			if id == "new1" && h.doomed {
+				delete(h.name, id)
+			}
+			h.mu.Unlock()
+			if id == "new1" && h.started != nil {
+				h.started()
+			}
+			reply(http.StatusNoContent, nil)(w, r)
+		}
+	}
+	for _, ref := range []string{"old1", "new1", "new2", "hive-app", "next-hive-app"} {
+		routes["GET /containers/"+ref+"/json"] = locked(func(w http.ResponseWriter, r *http.Request) {
+			for id, name := range h.name {
+				if id != ref && name != ref {
+					continue
+				}
+				st := h.state[id]
+				started := "0001-01-01T00:00:00Z"
+				if st != "created" && st != "starting" {
+					started = "2026-12-19T00:00:00Z"
+				}
+				if st == "starting" {
+					st = "created"
+				}
+				reply(http.StatusOK, types.ContainerJSON{
+					ContainerJSONBase: &types.ContainerJSONBase{
+						ID: id, Name: "/" + name,
+						State: &types.ContainerState{Status: st, Running: st == "running" || st == "restarting",
+							Restarting: st == "restarting", StartedAt: started},
+						HostConfig: &container.HostConfig{},
+					},
+					Config: &container.Config{Image: "r/acme/app:1", Labels: map[string]string{labelJob: "app", labelOwner: "acme"}},
+				})(w, r)
+				return
+			}
+			errReply(http.StatusNotFound, "No such container: "+ref)(w, r)
+		})
+	}
+	return routes
+}
+
+func newReplaceWorld(t *testing.T) (*replaceWorld, *fakeDaemon) {
+	h := &replaceWorld{name: map[string]string{"old1": "hive-app"}, state: map[string]string{"old1": "running"}}
+	return h, newFake(t, h.routes())
+}
+
+func (h *replaceWorld) job() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, name := range h.name {
+		if name == "hive-app" {
+			return id + " " + h.state[id]
+		}
+	}
+	return "absent"
+}
+
+// A healthy service job is replaced by one whose command exits at once, so
+// docker holds the replacement between restarts when hive renames it.
+func TestReplaceByCrashLoop(t *testing.T) {
+	h, f := newReplaceWorld(t)
+	h.crash = true
+	if _, err := f.d.Run(t.Context(), Job{Name: "app", Owner: "acme", Image: "acme/app:1", Restart: true}); err != nil {
+		t.Errorf("job_run of the crash loop: %v", err)
+	}
+	if _, err := f.d.Get(t.Context(), "app"); err != nil {
+		t.Errorf("lookup for job_logs and job_kill: %v", err)
+	}
+	if _, err := f.d.Run(t.Context(), app); err != nil {
+		t.Errorf("job_run of the fixed job: %v", err)
+	}
+	if got := h.job(); got != "new2 running" {
+		t.Errorf("job app is %s, want new2 running; containers %v", got, h.name)
 	}
 }
