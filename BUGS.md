@@ -189,6 +189,14 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   host with logind (`api/enter.go`). Owner decision. no test — ops.
   **Options:** (a) accept the slice limit as the host-wide cap, (b) set limits
   for the slice. **Default if nothing is decided:** (a).
+- **SSH-PENALTY-SHARED** (LOW, ops) — sshd's default `PerSourcePenalties`
+  counts each failed login against the source address. All folders of an
+  arizuko instance reach the box from one address, so five logins with an
+  expired certificate (`signCert`, 10 minutes) locked a valid certificate out
+  for 26 seconds on the e2e host (cap 600 seconds). Owner decision. no test — ops.
+  **Options:** (a) accept, (b) the operator sets `PerSourcePenaltyExemptList`
+  for the arizuko host in the box's sshd_config (global, so the `Match User
+  hive` drop-in cannot carry it). **Default if nothing is decided:** (a).
 
 ## Operations
 
@@ -209,13 +217,11 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   **Options:** (a) the role asserts and the README states the values,
   (b) the role sets `runsc_args` and `allowed_users` and the channel
   defaults to a pinned date. **Default if nothing is decided:** (a).
-- **OPS-NOT-PUBLISHED** (HIGH, ops) — No remote carries the three revisions
-  the setup needs: arizuko's `token issue bearer --aud` and receiver checks,
-  minsrv's `hive` role and this repository. The README's steps fail
-  on a published arizuko with `flag provided but not defined: -aud`. Owner
+- **OPS-NOT-PUBLISHED** (MED, ops) — hive main 999507a1739c3e6ce7600d03fed67d0b30e9174a
+  and arizuko main 90548b7b993917cbd201d1676431b82698e134c8 (with `token issue
+  bearer --aud`) are on GitHub. minsrv's `hive` role is unchecked. Owner
   decision. no test — ops.
-  **Options:** (a) keep the revisions local until the owner publishes them,
-  (b) publish the three together and name their revisions in the README.
+  **Options:** (a) name the three revisions in the README, (b) leave it.
   **Default if nothing is decided:** (a).
 - **ROLE-PORT-RACE** (LOW, ops) — The role inspects the box containers, then
   lists listeners with `ss`. A crash-looping box container absent at the
