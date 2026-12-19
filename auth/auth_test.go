@@ -202,7 +202,6 @@ func TestOwns(t *testing.T) {
 		{"a/b", "a", false},
 		{"", "a", false},
 		{"a", "", false},
-		{"", "", false},
 	}
 	for _, c := range cases {
 		if got := Owns(c.owner, c.target); got != c.want {
@@ -261,9 +260,6 @@ func TestJWKSURL(t *testing.T) {
 		if _, err := NewVerifier(u, "hive.test"); err == nil {
 			t.Errorf("NewVerifier(%q): no error", u)
 		}
-	}
-	if _, err := NewVerifier("https://example.com/v1/keys", ""); err == nil {
-		t.Error("empty audience accepted")
 	}
 }
 

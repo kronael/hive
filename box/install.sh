@@ -127,14 +127,12 @@ want=$(printf '%s\n' "$ca_public" | awk '{print $1, $2}')
 have=$(awk '{print $1, $2}' "$ca.pub")
 [ "$want" = "$have" ] ||
 	die "$ca.pub does not match $ca; restore the pair, or remove both to issue a new CA"
-chown hive "$ca" "$ca.pub"
 ensure_attrs "$ca" hive 600
 ensure_attrs "$ca.pub" hive 644
 
 secret=/etc/hive/registry.env
 if [ ! -e "$secret" ]; then
 	value=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
-	[ "${#value}" -eq 64 ] || die "registry secret is not 64 hex characters"
 	(
 		umask 077
 		printf 'REGISTRY_HTTP_SECRET=%s\n' "$value" >"$secret.new"

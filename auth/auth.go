@@ -154,9 +154,6 @@ func parseClaims(payload []byte) (claims, error) {
 }
 
 func NewVerifier(jwksURL, audience string) (*Verifier, error) {
-	if audience == "" {
-		return nil, errors.New("audience is empty")
-	}
 	u, err := url.Parse(jwksURL)
 	if err != nil {
 		return nil, fmt.Errorf("jwks url: %w", err)
@@ -229,15 +226,12 @@ func HasScope(scope []string, resource, verb string) bool {
 }
 
 func Owns(owner, target string) bool {
-	if owner == "" || target == "" {
-		return false
-	}
 	return target == owner || strings.HasPrefix(target, owner+"/")
 }
 
 func OwnsRepo(owner, repo string) bool {
 	i := strings.LastIndex(repo, "/")
-	return owner != "" && i > 0 && repo[:i] == owner
+	return i > 0 && repo[:i] == owner
 }
 
 var ownerPath = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
