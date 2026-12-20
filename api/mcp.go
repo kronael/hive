@@ -34,9 +34,11 @@ type certArgs struct {
 func (s *Server) mcpHandler() http.Handler {
 	m := server.NewMCPServer("hive", "1")
 	name := mcp.WithString("name", mcp.Required(), mcp.Description("job name"))
+	strict := mcp.WithSchemaAdditionalProperties(false)
 	m.AddTool(mcp.NewTool("job_run",
 		mcp.WithDescription("Run a job, or replace the job of that name"),
 		name,
+		strict,
 		mcp.WithString("image", mcp.Required(), mcp.Description("image under your owner path, with a tag or digest")),
 		mcp.WithArray("cmd", mcp.WithStringItems(), mcp.Description("command and arguments")),
 		mcp.WithObject("env", mcp.AdditionalProperties(map[string]any{"type": "string"}), mcp.Description("environment")),
@@ -52,12 +54,17 @@ func (s *Server) mcpHandler() http.Handler {
 	m.AddTool(mcp.NewTool("job_list",
 		mcp.WithDescription("List your jobs with their state"),
 		mcp.WithReadOnlyHintAnnotation(true),
-	), tool(func(ctx context.Context, _ mcp.CallToolRequest) (any, error) {
+		strict,
+	), tool(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
+		if err := bind(req, &struct{}{}); err != nil {
+			return nil, &refusal{http.StatusBadRequest, err.Error()}
+		}
 		return s.list(ctx, caller(ctx))
 	}))
 	m.AddTool(mcp.NewTool("job_kill",
 		mcp.WithDescription("Remove a job, its data and its name"),
 		name,
+		strict,
 	), tool(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var a nameArgs
 		if err := bind(req, &a); err != nil {
@@ -69,7 +76,8 @@ func (s *Server) mcpHandler() http.Handler {
 		mcp.WithDescription("Last log lines of a job"),
 		mcp.WithReadOnlyHintAnnotation(true),
 		name,
-		mcp.WithNumber("tail", mcp.Description("lines, 1 to 1000, default 100")),
+		strict,
+		mcp.WithNumber("tail", mcp.Min(1), mcp.Max(maxTail), mcp.MultipleOf(1), mcp.Description("lines, 1 to 1000, default 100")),
 	), tool(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var a logsArgs
 		if err := bind(req, &a); err != nil {
@@ -83,6 +91,7 @@ func (s *Server) mcpHandler() http.Handler {
 	}))
 	m.AddTool(mcp.NewTool("ssh_cert",
 		mcp.WithDescription("Sign an SSH certificate for a public key and return the server's host key line"),
+		strict,
 		mcp.WithString("public_key", mcp.Required(), mcp.Description("one authorized_keys line")),
 	), tool(func(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 		var a certArgs
@@ -107,10 +116,8 @@ func (s *Server) mcpHandler() http.Handler {
 }
 
 func bind(req mcp.CallToolRequest, v any) error {
-	raw, err := json.Marshal(req.GetRawArguments())
-	if err != nil {
-		return err
-	}
+	// Arguments decoded from JSON always marshal.
+	raw, _ := json.Marshal(req.GetRawArguments())
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	return dec.Decode(v)

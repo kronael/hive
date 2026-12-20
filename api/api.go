@@ -146,6 +146,9 @@ func (s *Server) list(ctx context.Context, c auth.Caller) (any, error) {
 }
 
 func (s *Server) own(ctx context.Context, c auth.Caller, name string) (job.Status, error) {
+	if name == "" {
+		return job.Status{}, &refusal{http.StatusBadRequest, "name required"}
+	}
 	st, err := s.Jobs.Get(ctx, name)
 	if err == nil && !auth.Owns(c.Owner, st.Owner) {
 		return job.Status{}, job.ErrNotFound
