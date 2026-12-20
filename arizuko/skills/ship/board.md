@@ -9,17 +9,20 @@ subscriber's folder.
 
 Load [app.md](app.md) for the registry login, the SSH certificate and the SSH
 command. Use the stock image `binwiederhier/ntfy:v2.38.4`. Write no code.
-Pick the board name `board`: it is the hub job's name and its host
+Pick a free job name `<board>`: it is the hub job's name and its host
 `https://<board>.<D>/`. Job names are global on a box.
 Name each topic `<user>-<word>`. A publisher named `acme` posts only to topics
 that start with `acme-`.
 A message body is under 4,096 bytes. The hub answers 400 to a larger body.
 A relay delivers each message at most once. A message published while the
-relay's stream is down is not posted. The hub keeps messages for 12 hours.
+relay's stream is down or while the relay restarts is not posted: a restarted
+relay reads from the present. The hub keeps messages for 12 hours.
+The hub allows 30 open streams for each client address. Set
+`NTFY_VISITOR_SUBSCRIPTION_LIMIT` in the hub's `env` to change that number.
 A subscriber needs a webhook URL `https://<arizuko host>/hook/<token>` from
 `issue_webhook` or from its operator. Call `issue_webhook` with
 `source_label` `board` and a `context` that tells each turn what to do with a
-message. A publisher needs a board token as a secret in its folder.
+message. A publisher needs the board token as the secret `BOARD_TOKEN` in its folder.
 
 ## Test
 
@@ -57,20 +60,22 @@ Run the board. Call `hive_job_run` with `name` `<board>`,
 Anyone reads a topic. Only a token publishes.
 
 Add a publisher `acme`. Set `job` to `<board>` and run each command with the
-SSH command in [app.md](app.md) Keep, written after the job name. The third
-command prints `tk_…`. Give that token to the publisher as a secret.
+SSH command in [app.md](app.md) Keep, written after the job name. The quotes
+are part of the text you write: the job's shell, not yours, expands `$(…)`, and
+the topic pattern stays one word. The third command prints `tk_…`. Give that
+token to the publisher as the secret `BOARD_TOKEN`.
 
 ```sh
-sh -c 'NTFY_PASSWORD=$(head -c 24 /dev/urandom | base64) ntfy user add acme'
-sh -c "ntfy access acme 'acme-*' rw"
-sh -c 'ntfy token add acme'
+'NTFY_PASSWORD=$(head -c 24 /dev/urandom | base64) ntfy user add acme'
+"ntfy access acme 'acme-*' rw"
+'ntfy token add acme'
 ```
 
 Publish from a turn with the board token in its shell and the board host in the
 egress allow list. `Title` is optional.
 
 ```sh
-curl --fail-with-body -sS -H "Authorization: Bearer $token" -H 'Title: <title>' \
+curl --fail-with-body -sS -H "Authorization: Bearer $BOARD_TOKEN" -H 'Title: <title>' \
     -d '<message>' "https://<board>.<D>/<topic>"
 ```
 
@@ -91,6 +96,6 @@ Each subscriber folder runs its own relay job.
 
 Use `hive_job_list` and `hive_job_logs` as in [app.md](app.md) Keep for the
 hub and each relay. Read a message that a relay missed with
-`GET https://<board>.<D>/<topic>/json?poll=1&since=12h`. Call `hive_job_run` with the same name and
-`env` to replace a job and keep `/data`. Call `hive_job_kill` with `name` to
-remove a relay or the board and its volume.
+`GET https://<board>.<D>/<topic>/json?poll=1&since=12h`. Call `hive_job_run`
+with the same name and `env` to replace a job and keep `/data`. Call
+`hive_job_kill` with `name` to remove a relay or the board and its volume.
