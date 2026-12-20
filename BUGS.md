@@ -166,6 +166,20 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   **Options:** (a) resubmit jobs after an upgrade, (b) recreate jobs on
   upgrade. **Default if nothing is decided:** (a).
 
+## Job input
+
+- **JOB-NULL-FIELDS** (MED, design) — JSON null in `restart`, an `env` value or a
+  `cmd` element decodes to false or an empty string, passes validation and
+  replaces the running job. A `restart: true` job replaced by a request with
+  all three nulls got a new container with restart off and empty values, and
+  both APIs answered 200 (`api/api.go::decode`, `api/mcp.go::bind`,
+  `job.Job`). Measured: a scratch fix that rejects a literal null in the
+  strict decoder, shared by both APIs, is +27/−7 lines and made all six
+  null cases return 400 before `Run`, while explicit false, empty strings
+  and the string `"null"` still passed. Owner decision. no test — not fixed.
+  **Options:** (a) accept the zero values, (b) reject null at the decoder.
+  **Default if nothing is decided:** (a).
+
 ## SSH sessions
 
 - **SSH-SESSION-EXPIRY** (MED, design) — A certificate gates new logins.
@@ -177,6 +191,15 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   Owner decision. no test — design.
   **Options:** (a) require images with `sh` for SSH, (b) add direct executable
   access. **Default if nothing is decided:** (a).
+- **SSH-ENTER-WHITESPACE** (LOW, design) — `hive enter` splits
+  `SSH_ORIGINAL_COMMAND` at the first space only. A quoted command with a tab
+  after the job name reads as a job named `hello<TAB>`: exit 1 `no such job`.
+  Leading spaces give an empty name: exit 1 `no job given`. Reproduced on the
+  e2e host, also through OpenSSH (`main.go::enter`). Measured: skipping
+  leading spaces and tabs and splitting at the first space or tab is +5/−2
+  lines. Owner decision. no test — not fixed.
+  **Options:** (a) the caller passes the name, one space, then the command,
+  (b) tolerate tabs and leading whitespace. **Default if nothing is decided:** (a).
 - **SSH-AUDIT-COMMAND** (LOW, ops) — The `job_enter` line puts the whole
   command in the journal, secrets typed in it included (`main.go::enter`).
   Owner decision. no test — ops.
