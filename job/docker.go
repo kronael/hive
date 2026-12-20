@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
@@ -458,7 +459,11 @@ type newest struct{ b []byte }
 func (n *newest) Write(p []byte) (int, error) {
 	n.b = append(n.b, p...)
 	if len(n.b) > maxLogBytes {
-		n.b = append(n.b[:0], n.b[len(n.b)-maxLogBytes:]...)
+		cut := len(n.b) - maxLogBytes
+		for cut < len(n.b) && !utf8.RuneStart(n.b[cut]) {
+			cut++
+		}
+		n.b = append(n.b[:0], n.b[cut:]...)
 	}
 	return len(p), nil
 }

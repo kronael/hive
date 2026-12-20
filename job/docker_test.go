@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
@@ -752,4 +753,15 @@ func testJobs(all []Status) []Status {
 		}
 	}
 	return out
+}
+
+func TestNewestKeepsWholeRunes(t *testing.T) {
+	var n newest
+	text := "é" + strings.Repeat("0", maxLogBytes-1)
+	for _, chunk := range []string{text[:3], text[3:]} {
+		_, _ = n.Write([]byte(chunk))
+	}
+	if !utf8.Valid(n.b) || string(n.b) != text[2:] {
+		t.Errorf("kept %d bytes, valid=%t, first bytes % x", len(n.b), utf8.Valid(n.b), n.b[:min(4, len(n.b))])
+	}
 }

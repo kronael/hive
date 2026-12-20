@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kronael/hive/job"
 )
@@ -142,5 +146,40 @@ func TestBudget(t *testing.T) {
 	fmt.Printf("budget start_ms_p50=%d\n", p50)
 	if p50 > startP50ms {
 		t.Errorf("start_ms_p50=%d over %d", p50, startP50ms)
+	}
+}
+
+func TestLogTextBoundary(t *testing.T) {
+	setup(t)
+	d, err := job.NewDocker(t.Context(), dockerConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("text-%d", time.Now().UnixNano())
+	cmd := []string{"awk", `BEGIN { printf "é%02045d\n", 0; for(i=1;i<512;i++) printf "%02047d\n", i; print "" }`}
+	st, err := d.Run(t.Context(), job.Job{Name: name, Owner: "a", Image: "a/hello:1", Cmd: cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := d.Kill(ctx, st); err != nil {
+			t.Errorf("cleanup %s: %v", name, err)
+		}
+	})
+	if out, err := exec.Command("docker", "wait", st.ID).CombinedOutput(); err != nil || string(out) != "0\n" {
+		t.Fatalf("docker wait: %v %q", err, out)
+	}
+	full, err := exec.Command("docker", "logs", st.ID).CombinedOutput()
+	if err != nil || len(full) != (1<<20)+1 || !utf8.Valid(full) || !bytes.HasPrefix(full, []byte("é")) {
+		t.Fatalf("docker source: %d bytes, valid=%t, err=%v", len(full), utf8.Valid(full), err)
+	}
+	got, err := d.Logs(t.Context(), st.ID, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !utf8.ValidString(got) || got != string(full[len("é"):]) {
+		t.Fatalf("Docker %d bytes, valid text; hive %d bytes, valid=%t", len(full), len(got), utf8.ValidString(got))
 	}
 }
