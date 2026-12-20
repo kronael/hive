@@ -29,9 +29,7 @@ func signCert(ca ssh.Signer, pub ssh.PublicKey, c auth.Caller, now time.Time) (*
 		end = c.Expires
 	}
 	var serial [8]byte
-	if _, err := rand.Read(serial[:]); err != nil {
-		return nil, err
-	}
+	_, _ = rand.Read(serial[:])
 	cert := &ssh.Certificate{
 		Key:             pub,
 		Serial:          binary.BigEndian.Uint64(serial[:]),

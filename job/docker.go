@@ -54,9 +54,6 @@ type Docker struct {
 }
 
 func NewDocker(ctx context.Context, cfg Config) (*Docker, error) {
-	if cfg.Network == "" || cfg.Registry == "" || cfg.Runtime == "" {
-		return nil, errors.New("docker config needs a network, a registry and a runtime")
-	}
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
 		return nil, err

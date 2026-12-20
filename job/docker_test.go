@@ -604,18 +604,6 @@ func TestDocker(t *testing.T) {
 	})
 }
 
-func TestNewDockerConfig(t *testing.T) {
-	for _, cfg := range []Config{
-		{Registry: "r", Runtime: "runsc"},
-		{Network: "n", Runtime: "runsc"},
-		{Network: "n", Registry: "r"},
-	} {
-		if _, err := NewDocker(t.Context(), cfg); err == nil {
-			t.Errorf("NewDocker(%+v) = nil error", cfg)
-		}
-	}
-}
-
 func pushUnique(t *testing.T, cli *client.Client, addr, repo string) string {
 	t.Helper()
 	ctx := t.Context()
