@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -644,5 +645,47 @@ func TestTLS(t *testing.T) {
 	}
 	if status, body := r.rest(t, "", action{method: "GET", path: "/health"}); status != 200 || body != "ok" {
 		t.Errorf("health %d %q", status, body)
+	}
+}
+
+// TestKeySetOutageRecovers sends a valid token while the key set URL answers
+// 503 and expects it accepted as soon as the URL answers again.
+func TestKeySetOutageRecovers(t *testing.T) {
+	iss := authtest.NewIssuer()
+	var up atomic.Bool
+	keys := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !up.Load() {
+			http.Error(w, "authd is restarting", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write(iss.JWKS())
+	}))
+	defer keys.Close()
+	v, err := auth.NewVerifier(keys.URL, "hive.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer((&Server{Verify: v, Domain: "hive.test",
+		Jobs: &fakeJobs{jobs: map[string]job.Status{}, calls: map[string]int{}}}).Handler())
+	defer srv.Close()
+	tok := iss.Token("sub", "a", "hive.test", []string{"jobs:write"}, time.Hour)
+	list := func() (int, string) {
+		req, err := http.NewRequest("GET", srv.URL+"/v1/jobs", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	list()
+	up.Store(true)
+	if code, body := list(); code != http.StatusOK {
+		t.Errorf("the key set is back and the valid token gets %d %s", code, body)
 	}
 }

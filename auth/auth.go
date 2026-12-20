@@ -84,7 +84,6 @@ func (k *keySet) find(ctx context.Context, kid string) (jose.JSONWebKey, bool) {
 		k.mu.Unlock()
 		return jose.JSONWebKey{}, false
 	}
-	k.fetched = time.Now()
 	flight := make(chan struct{})
 	k.flight = flight
 	k.mu.Unlock()
@@ -94,7 +93,7 @@ func (k *keySet) find(ctx context.Context, kid string) (jose.JSONWebKey, bool) {
 	if err != nil {
 		slog.Warn("key fetch failed", "url", k.url, "err", err)
 	} else {
-		k.keys = keys
+		k.keys, k.fetched = keys, time.Now()
 	}
 	k.flight = nil
 	close(flight)

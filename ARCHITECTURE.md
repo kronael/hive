@@ -56,7 +56,7 @@ main ──► api ──┬──► auth ──► authd key set
 | `arizuko/` | Package manifest, installer, connector, operator guide and `ship` skill for webs, hubs and apps. The installer pins `crane` v0.22.1. The package and API live in the same repository. |
 
 The `docker/docker` v27.5.1 client negotiates the API version in `job.NewDocker`.
-The go-jose verifier fetches the key set on a miss, at most once per 10 seconds.
+The go-jose verifier fetches the key set on a miss, at most once per 10 seconds after a successful fetch.
 
 ## docker stores jobs and name claims
 
