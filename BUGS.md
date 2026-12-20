@@ -115,8 +115,17 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   startup. **Default if nothing is decided:** (a).
 - **JOB-TRANSIENT-RESTART** (MED, design) — A dockerd restart ends transient
   jobs on the default host. Their policy is `no` (`containerSpec`).
+  A dockerd crash (`kill -9`, OOM) does worse: dockerd kills the containers it
+  finds alive and records a manual stop, so `unless-stopped` never restarts them
+  and every `restart: true` job stays `exited (143)` while `/health` answers 200;
+  a later `systemctl restart docker` and a reboot do not bring them back.
+  A clean `systemctl restart docker`, a reboot and a power loss restart them.
+  Measured on the e2e host: `live-restore` keeps jobs running through the crash
+  and the restart; policy `always` restarts them, and also restarts a job
+  stopped by hand with `docker stop` at the next dockerd restart.
   Owner decision. no test — design.
-  **Options:** (a) caller resubmits if needed, (b) qualify Docker live restore.
+  **Options:** (a) caller resubmits if needed, (b) qualify Docker live restore,
+  (c) policy `always` (`containerSpec`, `README.md` backup recipe).
   **Default if nothing is decided:** (a).
 - **JOB-DATA-BACKUP** (MED, ops) — With Docker's default data root, a backup
   of `/srv/data` omits the jobs' `/data` volumes (`containerSpec`, `Docker.Run`).
@@ -138,8 +147,10 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   [Moby removal](https://github.com/moby/moby/blob/v26.1.5/daemon/delete.go#L163-L174).
 - **JOB-LOG-FLOOD** (MED, ops) — Job output goes to the host journal through
   the `syslog` log driver (`logDriver`). Hive sets no per-job write limit.
-  Sustained output can displace other services' lines from the journal. Owner decision.
-  no test — ops.
+  journald counts the lines of every job and of dockerd in one rate bucket for
+  `docker.service` (default 10,000 messages per 30 s), so one job's burst drops
+  the journal lines of all other jobs for the rest of the interval; `job_logs`
+  reads docker's cache and keeps them. Owner decision. no test — ops.
   **Options:** (a) rely on journald's rate limit and size cap, (b) a log driver
   with a per-job cap. **Default if nothing is decided:** (a).
 - **JOB-DISK-FILL** (HIGH, ops) — A job's `/data` volume and image layers are
