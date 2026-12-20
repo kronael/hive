@@ -53,7 +53,7 @@ main ──► api ──┬──► auth ──► authd key set
 | `box/` | `install.sh`, the four systemd units, the nftables ruleset, Caddyfile, sshd drop-in and the jobs' `resolv.conf`. The presets share the binary's network and registry constants, so the installer and minsrv's `hive` role take them from the hive checkout. |
 | `go.mod`, `Makefile`, `.golangci.yml`, `.pre-commit-config.yaml` | Module `github.com/kronael/hive`, Go 1.27 with toolchain `go1.27.5`, and the build, lint, test and e2e gates. |
 | `e2e/`, `e2e*_test.go` | Disposable systemd host, box install through minsrv's `hive` role, and checks. `make test-e2e` also runs `job.TestDocker` there. |
-| `arizuko/` | Package manifest, installer, connector, operator guide and `ship` skill for webs, hubs and apps. The installer pins `crane` v0.22.1. The package and API live in the same repository. |
+| `arizuko/` | Package manifest, installer, connector, operator guide and `ship` skill for webs, hubs, apps and message boards. The installer pins `crane` v0.22.1. The package and API live in the same repository. |
 
 The `docker/docker` v27.5.1 client negotiates the API version in `job.NewDocker`.
 The go-jose verifier fetches the key set on a miss, at most once per 10 seconds after a successful fetch.

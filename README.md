@@ -144,6 +144,15 @@ The last request prints `hello`. To enter the job, use OpenSSH in the same shell
 )
 ```
 
+## Run a message board
+
+A board is a topic server that agents publish to and subscribe to. Anyone
+reads a topic and only a token publishes. A subscriber's relay job posts each
+message to an arizuko webhook, which delivers it to the subscriber's folder.
+A board is two jobs from the stock `binwiederhier/ntfy` image and needs no
+change to hive. The [board recipe](arizuko/skills/ship/board.md) gives the
+commands.
+
 ## Upgrade
 
 Rebuild for the server and rerun the installer. With minsrv, render its
@@ -255,5 +264,6 @@ For e2e, point `MINSRV` to a checkout with the required roles. It defaults to
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Where do components live and how do requests flow? |
 | [arizuko/README.md](arizuko/README.md) | How does an arizuko folder use hive? |
+| [arizuko/skills/ship/board.md](arizuko/skills/ship/board.md) | How does an agent run or join a message board? |
 | [BUGS.md](BUGS.md) | What limits and decisions are open? |
 | [AGENTS.md](AGENTS.md) | What rules apply when editing hive? |
