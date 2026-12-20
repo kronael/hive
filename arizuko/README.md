@@ -102,9 +102,11 @@ For a deployer, also capture a separate push token.
 
 ## Renew tokens
 
-Both tokens expire after 720 hours. Then every `hive_*` tool and push fails with
-401 `invalid token`, and an SSH certificate ends with its bearer. The agent
-cannot renew them. Before day 30, the instance operator runs the two commands
+Both tokens expire after 720 hours. A turn that discovered hive before expiry
+sees 401 on every `hive_*` call; a new turn shows no hive tools, and the
+arizuko connector discovery log holds the 401. Push fails with 401, and an SSH
+certificate ends with its bearer. The agent cannot renew them. After renewing,
+start a fresh turn. Before day 30, the instance operator runs the two commands
 above again for each folder. `secret set` replaces the stored value. The old
 bearer stays valid until it expires.
 
@@ -119,8 +121,9 @@ arizuko network -i "$instance" allow "$folder" "$base_registry"
 
 Allow any separate hosts the base registry uses for auth or blobs. For Docker
 Hub, `docker.io` covers `registry-1.docker.io` and `auth.docker.io`. Also allow
-its blob host:
+its blob hosts:
 
 ```sh
 arizuko network -i "$instance" allow "$folder" production.cloudflare.docker.com
+arizuko network -i "$instance" allow "$folder" production.cloudfront.docker.com
 ```

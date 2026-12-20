@@ -41,7 +41,7 @@ for folder `acme`. Set `platform` to `linux/amd64` or `linux/arm64`.
     set -eu
     : "${HIVE_PUSH_TOKEN:?push token required}"
     D=$(printf '%s' "$HIVE_PUSH_TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null |
-        jq -r '.aud | if type == "array" then .[0] else . end')
+        jq -r .aud)
     export DOCKER_CONFIG
     DOCKER_CONFIG=$(mktemp -d /tmp/hive-docker.XXXXXXXX)
     trap 'rm -f -- "$DOCKER_CONFIG/config.json"; rmdir -- "$DOCKER_CONFIG"' EXIT
