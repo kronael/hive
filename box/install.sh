@@ -117,6 +117,7 @@ ca=/srv/key/hive/ssh_ca
 if [ ! -e "$ca" ]; then
 	ssh-keygen -q -t ed25519 -N '' -C hive-ssh-ca -f "$ca"
 	note "$ca"
+	queue hive
 fi
 ca_public=$(ssh-keygen -y -f "$ca")
 if [ ! -e "$ca.pub" ]; then

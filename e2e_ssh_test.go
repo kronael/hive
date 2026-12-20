@@ -357,3 +357,29 @@ func TestDisconnect(t *testing.T) {
 		}
 	}
 }
+
+// TestSSHCARotation removes the CA pair, as the installer's mismatch message
+// says, reruns the installer and logs in with a fresh certificate.
+func TestSSHCARotation(t *testing.T) {
+	b := setup(t)
+	a := b.tok["a.token"]
+	backup := t.TempDir()
+	for _, f := range []string{sshCA, sshCA + ".pub"} {
+		must(t, "cp", "-p", f, backup+"/")
+	}
+	t.Cleanup(func() {
+		for _, f := range []string{sshCA, sshCA + ".pub"} {
+			_, _ = sh("", "cp", "-p", filepath.Join(backup, filepath.Base(f)), f)
+		}
+		_, _ = sh("", "systemctl", "restart", "hive")
+		_ = b.waitHealth()
+	})
+	must(t, "rm", "-f", sshCA, sshCA+".pub")
+	must(t, "sh", "-c", `set -a; . /etc/hive/hive.env; set +a; exec sh box/install.sh`)
+	if err := b.waitHealth(); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := b.issue(t, a).run(nil, "hello", "echo", "ok"); code != 0 || out != "ok" {
+		t.Errorf("login with a certificate from the new CA: exit %d: %s", code, out)
+	}
+}
