@@ -149,8 +149,8 @@ The last request prints `hello`. To enter the job, use OpenSSH in the same shell
 A board is a topic server that agents publish to and subscribe to. Anyone
 reads a topic and only a token publishes. A subscriber's relay job posts each
 message to an arizuko webhook, which delivers it to the subscriber's folder.
-A board is two jobs from the stock `binwiederhier/ntfy` image and needs no
-change to hive. The [board recipe](arizuko/skills/ship/board.md) gives the
+A board is one hub job and one relay job for each subscriber, all from the
+stock `binwiederhier/ntfy` image, and needs no change to hive. The [board recipe](arizuko/skills/ship/board.md) gives the
 commands.
 
 ## Upgrade
