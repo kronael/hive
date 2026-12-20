@@ -109,9 +109,12 @@ docker pull --platform linux/amd64 busybox:1 # Use the server's platform.
 docker tag busybox:1 "$D/$owner/hello:1"
 (
     set -eu
-    export DOCKER_CONFIG
+    context=$(docker context show)
+    config=${DOCKER_CONFIG:-$HOME/.docker}
+    export DOCKER_CONFIG DOCKER_CONTEXT="$context"
     DOCKER_CONFIG=$(mktemp -d)
-    trap 'rm -f -- "$DOCKER_CONFIG/config.json"; rmdir -- "$DOCKER_CONFIG"' EXIT
+    trap 'rm -f -- "$DOCKER_CONFIG/config.json" "$DOCKER_CONFIG/contexts"; rmdir -- "$DOCKER_CONFIG"' EXIT
+    ln -s "$config/contexts" "$DOCKER_CONFIG/contexts"
     printf '%s\n' "$HIVE_PUSH_TOKEN" | docker login "$D" -u hive --password-stdin
     docker push "$D/$owner/hello:1"
 )

@@ -4,8 +4,9 @@
 
 Use a base image that lists `linux/amd64` or `linux/arm64`
 (`crane manifest "$base"`). The hive host runs one of them; start with
-`linux/amd64`. A job of the wrong platform fails to run with an exec format
-error in its `hive_job_logs`: push again with the other platform.
+`linux/amd64`. A job of the wrong platform fails to start: `hive_job_run`
+returns an exec format error and no job remains, so push again with the other
+platform.
 Bind the HTTP server to `0.0.0.0:8080`.
 Store persistent files in `/data`. A new volume is root-owned unless the image
 sets the app user's ownership on `/data`.

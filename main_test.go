@@ -8,10 +8,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -167,5 +170,47 @@ func TestShutdownWait(t *testing.T) {
 	}
 	if time.Duration(seconds)*time.Second <= stopTime {
 		t.Errorf("TimeoutStopSec=%d does not outlast stopTime %v", seconds, stopTime)
+	}
+}
+
+func TestReadmePushKeepsDockerContext(t *testing.T) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("needs the docker CLI")
+	}
+	const contextName = "readme-operator"
+	var pushes atomic.Int32
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("API-Version", "1.45")
+		switch {
+		case r.URL.Path == "/_ping":
+			_, _ = w.Write([]byte("OK"))
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/push"):
+			pushes.Add(1)
+			_, _ = w.Write([]byte("{\"status\":\"pushed\"}\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(engine.Close)
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	t.Setenv("DOCKER_HOST", "")
+	t.Setenv("DOCKER_CONTEXT", "")
+	create := exec.Command("docker", "context", "create", contextName, "--docker", "host="+strings.Replace(engine.URL, "http:", "tcp:", 1))
+	if out, err := create.CombinedOutput(); err != nil {
+		t.Fatalf("context create: %v %s", err, out)
+	}
+	t.Setenv("DOCKER_CONTEXT", contextName)
+	data, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, _ := strings.Cut(string(data), "docker tag busybox:1 \"$D/$owner/hello:1\"\n")
+	block, _, _ := strings.Cut(rest, "\njq -n")
+	// Login is stubbed; push runs the real Docker CLI.
+	cmd := exec.Command("sh", "-c", `docker() { if [ "$1" = login ]; then cat >/dev/null; else command docker "$@"; fi; }`+"\n"+block)
+	cmd.Env = append(os.Environ(), "D=hive.test", "owner=a", "HIVE_PUSH_TOKEN=fixture")
+	out, err := cmd.CombinedOutput()
+	if err != nil || pushes.Load() != 1 {
+		t.Fatalf("push: %v, pushes %d: %s", err, pushes.Load(), strings.TrimSpace(string(out)))
 	}
 }
