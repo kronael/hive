@@ -134,15 +134,15 @@ func (k *keySet) fetch(ctx context.Context) ([]jose.JSONWebKey, error) {
 }
 
 type claims struct {
-	Sub       string   `json:"sub"`
-	Typ       string   `json:"typ"`
-	Scope     []string `json:"scope"`
-	Aud       string   `json:"aud"`
-	Iss       string   `json:"iss"`
-	Iat       int64    `json:"iat"`
-	Nbf       int64    `json:"nbf"`
-	Exp       int64    `json:"exp"`
-	Folder    string   `json:"arz/folder"`
+	Sub    string   `json:"sub"`
+	Typ    string   `json:"typ"`
+	Scope  []string `json:"scope"`
+	Aud    string   `json:"aud"`
+	Iss    string   `json:"iss"`
+	Iat    int64    `json:"iat"`
+	Nbf    int64    `json:"nbf"`
+	Exp    int64    `json:"exp"`
+	Folder string   `json:"arz/folder"`
 }
 
 func parseClaims(payload []byte) (claims, error) {
