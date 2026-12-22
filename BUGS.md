@@ -166,20 +166,6 @@ The box and its access rules are in [ARCHITECTURE.md](ARCHITECTURE.md).
   **Options:** (a) resubmit jobs after an upgrade, (b) recreate jobs on
   upgrade. **Default if nothing is decided:** (a).
 
-## Job input
-
-- **JOB-NULL-FIELDS** (MED, design) — JSON null in `restart`, an `env` value or a
-  `cmd` element decodes to false or an empty string, passes validation and
-  replaces the running job. A `restart: true` job replaced by a request with
-  all three nulls got a new container with restart off and empty values, and
-  both APIs answered 200 (`api/api.go::decode`, `api/mcp.go::bind`,
-  `job.Job`). Measured: a scratch fix that rejects a literal null in the
-  strict decoder, shared by both APIs, is +27/−7 lines and made all six
-  null cases return 400 before `Run`, while explicit false, empty strings
-  and the string `"null"` still passed. Owner decision. no test — not fixed.
-  **Options:** (a) accept the zero values, (b) reject null at the decoder.
-  **Default if nothing is decided:** (a).
-
 ## SSH sessions
 
 - **SSH-SESSION-EXPIRY** (MED, design) — A certificate gates new logins.

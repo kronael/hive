@@ -689,3 +689,27 @@ func TestKeySetOutageRecovers(t *testing.T) {
 		t.Errorf("the key set is back and the valid token gets %d %s", code, body)
 	}
 }
+
+func TestRunRefusesNull(t *testing.T) {
+	r := newRig(t)
+	a := r.tokens["a"]
+	for name, extra := range map[string]map[string]any{
+		"env":     {"env": map[string]any{"REGION": nil}},
+		"cmd":     {"cmd": []any{"report", nil}},
+		"restart": {"restart": nil},
+	} {
+		for face, call := range map[string]func(*testing.T, string, action) (int, string){"rest": r.rest, "mcp": r.mcp} {
+			r.jobs.reset()
+			if status, body := call(t, a, run("fresh", "a/app:1", extra)); status != 400 || r.jobs.count("Run") != 0 {
+				t.Errorf("%s null %s: %d %s, Run calls %d", face, name, status, body, r.jobs.count("Run"))
+			}
+		}
+	}
+	valid := map[string]any{"env": map[string]any{"REGION": "", "NOTE": "null"}, "cmd": []any{"", "null"}, "restart": false}
+	for face, call := range map[string]func(*testing.T, string, action) (int, string){"rest": r.rest, "mcp": r.mcp} {
+		r.jobs.reset()
+		if status, body := call(t, a, run("fresh", "a/app:1", valid)); status != 200 || r.jobs.count("Run") != 1 {
+			t.Errorf("%s valid values: %d %s", face, status, body)
+		}
+	}
+}

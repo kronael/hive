@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -118,9 +117,7 @@ func (s *Server) mcpHandler() http.Handler {
 func bind(req mcp.CallToolRequest, v any) error {
 	// Arguments decoded from JSON always marshal.
 	raw, _ := json.Marshal(req.GetRawArguments())
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
+	return strictJSON(raw, v)
 }
 
 func tool(act func(context.Context, mcp.CallToolRequest) (any, error)) server.ToolHandlerFunc {

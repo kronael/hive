@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rsa"
 	"encoding/json"
@@ -253,13 +254,46 @@ func reply(w http.ResponseWriter, out any, err error) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+	if err == nil {
+		err = strictJSON(raw, v)
+	}
+	if err != nil {
 		return &refusal{http.StatusBadRequest, "invalid body: " + err.Error()}
 	}
+	return nil
+}
+
+// strictJSON refuses unknown fields, trailing data and a null below the top
+// level, which would otherwise decode to a zero value.
+func strictJSON(raw []byte, v any) error {
+	depth := 0
+	nulls := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		tok, err := nulls.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case json.Delim:
+			if t == '{' || t == '[' {
+				depth++
+			} else {
+				depth--
+			}
+		case nil:
+			if depth > 0 {
+				return errors.New("null is not allowed")
+			}
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return &refusal{http.StatusBadRequest, "invalid body: trailing data"}
+		return errors.New("trailing data")
 	}
 	return nil
 }
