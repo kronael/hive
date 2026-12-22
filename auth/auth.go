@@ -142,7 +142,6 @@ type claims struct {
 	Iat       int64    `json:"iat"`
 	Nbf       int64    `json:"nbf"`
 	Exp       int64    `json:"exp"`
-	ParentJTI string   `json:"parent_jti"`
 	Folder    string   `json:"arz/folder"`
 }
 
@@ -197,10 +196,6 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Caller, error) {
 	}
 	switch c.Typ {
 	case "user", "service":
-	case "downscoped":
-		if c.ParentJTI == "" {
-			return Caller{}, ErrInvalid
-		}
 	default:
 		return Caller{}, ErrInvalid
 	}

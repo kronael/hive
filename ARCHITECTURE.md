@@ -158,8 +158,7 @@ authd GET /v1/keys ─► hive verifier ◄── Bearer (REST or MCP), Basic (r
 ```
 
 hive requires ES256, a `kid`, `iss=authd`, `aud=D`, `iat`, `nbf` and `exp`. It checks `nbf` and `exp`
-with 30 seconds of skew. It accepts `user`, `service` and `downscoped` tokens.
-A downscoped token needs `parent_jti`. proxyd routes the key request to authd.
+with 30 seconds of skew. It accepts `user` and `service` tokens. proxyd routes the key request to authd.
 
 The `arz/folder` claim names the owner and must match Distribution's repository
 path grammar. Scopes accept `resource:verb` and `resource:*`. The owner can list,

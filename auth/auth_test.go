@@ -130,7 +130,7 @@ func TestVerifyRejects(t *testing.T) {
 		"no iat":                es(with("iat", nil)),
 		"expired":               es(with("exp", now-3600)),
 		"unknown typ":           es(with("typ", "admin")),
-		"downscoped no parent":  es(with("typ", "downscoped")),
+		"downscoped":            es(with("typ", "downscoped")),
 		"unknown kid":           sign(jose.ES256, key, "other", valid()),
 		"not a token":           "x",
 		"signed by another key": mustOtherKey(t, sign, valid()),
@@ -160,12 +160,6 @@ func TestVerifyRejects(t *testing.T) {
 				t.Fatalf("err = %v, want ErrNoOwner", err)
 			}
 		})
-	}
-
-	downscoped := with("typ", "downscoped")
-	downscoped["parent_jti"] = "p"
-	if _, err := v.Verify(context.Background(), es(downscoped)); err != nil {
-		t.Fatalf("downscoped with parent: %v", err)
 	}
 }
 
