@@ -94,7 +94,7 @@ func containerSpec(j Job, cfg Config) (*container.Config, *container.HostConfig)
 	pids := int64(pidsLimit)
 	policy := container.RestartPolicyDisabled
 	if j.Restart {
-		policy = container.RestartPolicyUnlessStopped
+		policy = container.RestartPolicyAlways
 	}
 	name := prefix + j.Name
 	return &container.Config{
@@ -356,7 +356,7 @@ func (d *Docker) status(c types.ContainerJSON) (Status, bool) {
 		Owner:     owner,
 		Image:     strings.TrimPrefix(c.Config.Image, d.cfg.Registry+"/"),
 		ImageID:   c.Image,
-		Restart:   c.HostConfig.RestartPolicy.Name == container.RestartPolicyUnlessStopped,
+		Restart:   c.HostConfig.RestartPolicy.Name != container.RestartPolicyDisabled,
 		State:     c.State.Status,
 		ExitCode:  c.State.ExitCode,
 		StartedAt: started,

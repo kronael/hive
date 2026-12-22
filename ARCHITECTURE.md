@@ -102,8 +102,7 @@ one leaves the old one stopped
 Each job runs under `runsc` with 1 CPU, 512 MiB RAM, zero swap, a 512-process
 limit, all capabilities dropped and `no-new-privileges`. `containerSpec`
 disables Docker image health checks. hive checks the runtime's overlay flag
-and Docker's limit support at startup. `restart: true` selects
-`unless-stopped` and false selects `no`.
+and Docker's limit support at startup. `restart: true` selects `always` and false selects `no`.
 The caller sets the deadline, polls for exit and removes the job when done.
 
 ## Caddy sends control requests to the socket

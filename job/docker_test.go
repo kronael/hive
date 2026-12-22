@@ -124,7 +124,7 @@ func TestContainerSpec(t *testing.T) {
 	}
 	j.Restart = true
 	_, h = containerSpec(j, cfg)
-	if h.RestartPolicy.Name != "unless-stopped" {
+	if h.RestartPolicy.Name != "always" {
 		t.Errorf("restart true = %q", h.RestartPolicy.Name)
 	}
 }

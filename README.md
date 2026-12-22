@@ -210,7 +210,8 @@ and the hive log under `/srv/log/<hostname>/hive/`.
    from the inspected image ID. Resolve any missing digest before continuing.
 2. Stop `hive.service`, `hivebox-proxy.service`, `hivebox-registry.service` and
    the job containers with `docker stop` for the jobs. Docker keeps a container
-   stopped by hand down through restarts and reboots. Back up `/srv/key/hive`,
+   stopped by hand only until dockerd next starts, so keep dockerd and the host
+   running until the backup is done. Back up `/srv/key/hive`,
    `/srv/data/hive` and `/etc/hive/registry.env`. For every hive-owned volume,
    use `docker volume inspect` to record its name and `hive.owner` label and
    back up the contents of its `Mountpoint`. Preserve file modes and ownership.

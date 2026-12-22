@@ -56,7 +56,7 @@ Call `hive_job_run` with the job `name` and the tagged path as `image`.
 Omit the registry host. `crane append` keeps the base image's command.
 Pass `cmd` as an array of strings to override the image's CMD. Docker keeps
 the image's ENTRYPOINT. Optionally pass `env` as a string map and
-`restart: true` to use Docker's `unless-stopped` policy.
+`restart: true` to use Docker's `always` policy.
 For an HTTP server, check for HTTP 200 at `https://<name>.<D>/`.
 If `hive_job_run` times out, call `hive_job_list` and read the job's `state`
 before any retry: the run may have completed, and a second `hive_job_run`
